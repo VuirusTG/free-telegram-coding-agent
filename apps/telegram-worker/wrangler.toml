@@ -1,0 +1,42 @@
+name = "free-telegram-coding-agent"
+main = "src/index.ts"
+compatibility_date = "2025-03-01"
+workers_dev = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "coding_agent_db"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+migrations_dir = "../../migrations"
+
+[vars]
+# Репозиторий по умолчанию (используется как fallback, если ALLOWED_REPOS не задан)
+GITHUB_OWNER = "VuirusTG"
+GITHUB_REPO = "club_romance_bot"
+GITHUB_BASE_BRANCH = "main"
+
+# Белый список разрешённых репозиториев для переключения через /repo (НЕ секрет)
+ALLOWED_REPOS = '[{"alias":"rc","name":"Бот по Клубу Романтики","owner":"VuirusTG","repo":"club_romance_bot","base_branch":"main","keywords":["кр","клуб","романтики","romance"]},{"alias":"airdrop","name":"Бот по эирдропу","owner":"VuirusTG","repo":"airdrop-bot","base_branch":"main","keywords":["эирдроп","аирдроп","дроп","airdrop"]}]'
+
+# Репозиторий с GitHub Actions workflow
+WORKFLOW_REPO_OWNER = "VuirusTG"
+WORKFLOW_REPO_NAME = "free-telegram-coding-agent"
+WORKFLOW_FILE_NAME = "coding-agent.yml"
+WORKFLOW_REF = "main"
+
+# Лимиты бесплатных тарифов
+MODEL_ID = "openrouter/free"
+OPENROUTER_DAILY_LIMIT = "45"
+MAX_DAILY_WORKFLOW_RUNS = "10"
+MAX_QUEUE_SIZE = "5"
+MAX_FIX_ITERATIONS = "3"
+MAX_LLM_CALLS_PER_TASK = "20"
+MAX_TASK_DURATION_SEC = "1500"
+
+# Секреты добавляются ТОЛЬКО через `wrangler secret put`:
+# - TELEGRAM_BOT_TOKEN
+# - TELEGRAM_WEBHOOK_SECRET
+# - TELEGRAM_OWNER_ID
+# - GITHUB_ACTIONS_DISPATCH_TOKEN
+# - AGENT_CALLBACK_SECRET
+# - OPENROUTER_API_KEY (опционально: для команды /chat или как fallback, если ключ не задан через /setkey)

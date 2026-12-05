@@ -1,0 +1,100 @@
+{
+  "version": "1.0.0",
+  "state_machine": {
+    "states": [
+      "QUEUED",
+      "ANALYZING",
+      "PLANNING",
+      "IMPLEMENTING",
+      "TESTING",
+      "FIXING",
+      "REVIEWING",
+      "PR_CREATED",
+      "FAILED",
+      "CANCELLED",
+      "WAITING_FOR_QUOTA"
+    ],
+    "active_states": [
+      "ANALYZING",
+      "PLANNING",
+      "IMPLEMENTING",
+      "TESTING",
+      "FIXING",
+      "REVIEWING"
+    ],
+    "terminal_states": [
+      "PR_CREATED",
+      "FAILED",
+      "CANCELLED"
+    ]
+  },
+  "limits": {
+    "max_fix_iterations": 3,
+    "max_llm_calls_per_task": 20,
+    "max_task_duration_sec": 1500,
+    "max_daily_workflow_runs": 10,
+    "openrouter_daily_limit": 45,
+    "max_queue_size": 5,
+    "max_context_chars": 32000,
+    "max_tool_output_chars": 8000,
+    "max_log_line_chars": 1000,
+    "command_timeout_sec": 120
+  },
+  "protected_paths": [
+    ".git",
+    ".github/workflows",
+    ".env",
+    ".env.*",
+    "id_rsa",
+    "id_ed25519",
+    "*.pem",
+    "*.key"
+  ],
+  "protected_branches": [
+    "main",
+    "master",
+    "production",
+    "prod",
+    "release"
+  ],
+  "allowlisted_commands": [
+    "pytest",
+    "python -m pytest",
+    "python -m unittest",
+    "ruff check",
+    "ruff format --check",
+    "flake8",
+    "mypy",
+    "npm test",
+    "npm run test",
+    "npm run lint",
+    "npm run build",
+    "npm run typecheck",
+    "npx tsc --noEmit",
+    "npx vitest run",
+    "cargo test",
+    "cargo check",
+    "go test"
+  ],
+  "forbidden_command_tokens": [
+    "curl",
+    "wget",
+    "ssh",
+    "scp",
+    "nc",
+    "netcat",
+    "rm -rf",
+    "git push",
+    "git remote",
+    "env",
+    "printenv",
+    "export",
+    "deploy",
+    "terraform",
+    "kubectl",
+    "docker push",
+    "npm publish",
+    "twine upload",
+    "gh secret"
+  ]
+}

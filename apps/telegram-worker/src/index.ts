@@ -1,0 +1,74 @@
+import { handleAgentCallback } from "./callbacks";
+import { handleOwnerMessage } from "./commands";
+import { claimUpdateId } from "./db";
+import { getAllowedRepos } from "./repos";
+import { isAuthorizedOwner, verifyTelegramWebhook } from "./security";
+import type { Env, FetchLike, TelegramUpdate } from "./types";
+
+export async function handleRequest(
+  request: Request,
+  env: Env,
+  fetcher: FetchLike = fetch
+): Promise<Response> {
+  const url = new URL(request.url);
+
+  if (request.method === "GET" && url.pathname === "/health") {
+    const allowed = getAllowedRepos(env);
+    return new Response(
+      JSON.stringify({
+        ok: true,
+        service: "free-telegram-coding-agent",
+        repos: allowed.map((r) => ({ alias: r.alias, repo: `${r.owner}/${r.repo}`, baseBranch: r.baseBranch })),
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } }
+    );
+  }
+
+  if (request.method === "POST" && url.pathname.startsWith("/internal/agent/")) {
+    return handleAgentCallback(request, env, url.pathname, fetcher);
+  }
+
+  if (request.method === "POST" && url.pathname === "/webhook/telegram") {
+    if (!verifyTelegramWebhook(request, env)) {
+      return new Response("Unauthorized", { status: 401 });
+    }
+
+    let update: TelegramUpdate;
+    try {
+      update = (await request.json()) as TelegramUpdate;
+    } catch {
+      return new Response("Bad Request", { status: 400 });
+    }
+
+    if (typeof update.update_id !== "number") {
+      return new Response("Bad Request", { status: 400 });
+    }
+
+    const message = update.message;
+    if (!message) {
+      return new Response("OK", { status: 200 });
+    }
+
+    if (!isAuthorizedOwner(message.from?.id, env)) {
+      // Do not record unauthorized updates or leak internals; return 403.
+      return new Response("Forbidden", { status: 403 });
+    }
+
+    const isFresh = await claimUpdateId(env.DB, update.update_id, String(message.chat.id));
+    if (!isFresh) {
+      // Idempotent duplicate delivery from Telegram: acknowledge cleanly.
+      return new Response("OK", { status: 200 });
+    }
+
+    await handleOwnerMessage(env, message, fetcher);
+    return new Response("OK", { status: 200 });
+  }
+
+  return new Response("Not Found", { status: 404 });
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    return handleRequest(request, env);
+  },
+};

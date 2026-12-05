@@ -1,0 +1,265 @@
+name: Autonomous Coding Agent
+
+on:
+  workflow_dispatch:
+    inputs:
+      task_id:
+        description: "Unique task ID from Cloudflare D1"
+        required: true
+        type: string
+      prompt:
+        description: "Task prompt from Telegram owner"
+        required: true
+        type: string
+      model_id:
+        description: "OpenRouter free model ID override"
+        required: false
+        type: string
+        default: "openrouter/free"
+      target_owner:
+        description: "Target GitHub repository owner (must be in ALLOWED_REPOS)"
+        required: false
+        type: string
+        default: ""
+      target_repo:
+        description: "Target GitHub repository name (must be in ALLOWED_REPOS)"
+        required: false
+        type: string
+        default: ""
+      base_branch:
+        description: "Target base branch (must match ALLOWED_REPOS)"
+        required: false
+        type: string
+        default: ""
+
+# Prevent two coding agent workflows from racing on the same target repository
+concurrency:
+  group: coding-agent-single-runner
+  cancel-in-progress: false
+
+jobs:
+  # ============================================================================
+  # JOB 1: Isolated analysis, planning, implementation & testing.
+  # SECURITY: Has NO PR publication token and NO write permissions to the target repo!
+  # ============================================================================
+  run_agent:
+    name: Run Coding Agent (Read-Only Repo Access)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    outputs:
+      ready_for_pr: ${{ steps.agent_exec.outputs.ready_for_pr }}
+      final_status: ${{ steps.agent_exec.outputs.final_status }}
+      reported: ${{ steps.agent_exec.outputs.reported }}
+      target_owner: ${{ steps.target.outputs.owner }}
+      target_repo: ${{ steps.target.outputs.repo }}
+      target_base_branch: ${{ steps.target.outputs.base_branch }}
+
+    steps:
+      - name: Checkout agent codebase
+        uses: actions/checkout@v4
+        with:
+          path: agent-app
+          persist-credentials: false
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install agent dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r agent-app/apps/coding-agent/requirements.lock
+          pip install --no-deps -e agent-app/apps/coding-agent
+
+      - name: Register workflow run with Cloudflare Worker
+        env:
+          TASK_ID: ${{ inputs.task_id }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          WORKER_BASE_URL: ${{ vars.WORKER_BASE_URL }}
+          AGENT_CALLBACK_SECRET: ${{ secrets.AGENT_CALLBACK_SECRET }}
+        run: |
+          python -m coding_agent.cli register-run \
+            --task-id "$TASK_ID" \
+            --run-id "$GITHUB_RUN_ID" \
+            --run-url "$GITHUB_RUN_URL"
+
+      - name: Validate target repository against allowlist
+        id: target
+        env:
+          INPUT_OWNER: ${{ inputs.target_owner }}
+          INPUT_REPO: ${{ inputs.target_repo }}
+          INPUT_BASE_BRANCH: ${{ inputs.base_branch }}
+          ALLOWED_REPOS: ${{ vars.ALLOWED_REPOS }}
+          GITHUB_OWNER: ${{ vars.GITHUB_OWNER }}
+          GITHUB_REPO: ${{ vars.GITHUB_REPO }}
+          GITHUB_BASE_BRANCH: ${{ vars.GITHUB_BASE_BRANCH }}
+        run: |
+          python -m coding_agent.cli validate-target --github-output "$GITHUB_OUTPUT"
+
+      - name: Checkout configured target repository ONLY (read-only)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.target.outputs.owner }}/${{ steps.target.outputs.repo }}
+          ref: ${{ steps.target.outputs.base_branch }}
+          token: ${{ secrets.GITHUB_READ_TOKEN || github.token }}
+          path: target-repo
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Execute autonomous coding agent loop
+        id: agent_exec
+        env:
+          TASK_ID: ${{ inputs.task_id }}
+          TASK_PROMPT: ${{ inputs.prompt }}
+          GITHUB_OWNER: ${{ steps.target.outputs.owner }}
+          GITHUB_REPO: ${{ steps.target.outputs.repo }}
+          GITHUB_BASE_BRANCH: ${{ steps.target.outputs.base_branch }}
+          MODEL_ID: ${{ inputs.model_id || vars.MODEL_ID || 'openrouter/free' }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          WORKER_BASE_URL: ${{ vars.WORKER_BASE_URL }}
+          AGENT_CALLBACK_SECRET: ${{ secrets.AGENT_CALLBACK_SECRET }}
+          MAX_FIX_ITERATIONS: "3"
+          MAX_LLM_CALLS_PER_TASK: "20"
+          MAX_TASK_DURATION_SEC: "1200"
+        run: |
+          mkdir -p agent-output
+          python -m coding_agent.cli run \
+            --task-id "$TASK_ID" \
+            --prompt-env TASK_PROMPT \
+            --repo-dir target-repo \
+            --output-dir agent-output \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Upload verified patch bundle
+        if: steps.agent_exec.outputs.ready_for_pr == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-output-${{ inputs.task_id }}
+          path: agent-output/
+          retention-days: 1
+
+  # ============================================================================
+  # JOB 2: Isolated PR publication.
+  # SECURITY: Never executes target repository code; only applies verified patch.
+  # ============================================================================
+  publish_pr:
+    name: Publish Pull Request (Isolated)
+    needs: run_agent
+    if: needs.run_agent.outputs.ready_for_pr == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      reported: ${{ steps.pr_exec.outputs.reported }}
+
+    steps:
+      - name: Checkout agent codebase
+        uses: actions/checkout@v4
+        with:
+          path: agent-app
+          persist-credentials: false
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install agent dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r agent-app/apps/coding-agent/requirements.lock
+          pip install --no-deps -e agent-app/apps/coding-agent
+
+      - name: Validate target repository against allowlist
+        id: target
+        env:
+          INPUT_OWNER: ${{ needs.run_agent.outputs.target_owner }}
+          INPUT_REPO: ${{ needs.run_agent.outputs.target_repo }}
+          INPUT_BASE_BRANCH: ${{ needs.run_agent.outputs.target_base_branch }}
+          ALLOWED_REPOS: ${{ vars.ALLOWED_REPOS }}
+          GITHUB_OWNER: ${{ vars.GITHUB_OWNER }}
+          GITHUB_REPO: ${{ vars.GITHUB_REPO }}
+          GITHUB_BASE_BRANCH: ${{ vars.GITHUB_BASE_BRANCH }}
+        run: |
+          python -m coding_agent.cli validate-target --github-output "$GITHUB_OUTPUT"
+
+      - name: Checkout target repository clean (no persisted credentials)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.target.outputs.owner }}/${{ steps.target.outputs.repo }}
+          ref: ${{ steps.target.outputs.base_branch }}
+          token: ${{ secrets.GITHUB_PR_TOKEN }}
+          path: target-repo
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Download verified patch bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: agent-output-${{ inputs.task_id }}
+          path: agent-output
+
+      - name: Validate patch, push feature branch, and create Pull Request
+        id: pr_exec
+        env:
+          TASK_ID: ${{ inputs.task_id }}
+          GITHUB_OWNER: ${{ steps.target.outputs.owner }}
+          GITHUB_REPO: ${{ steps.target.outputs.repo }}
+          GITHUB_BASE_BRANCH: ${{ steps.target.outputs.base_branch }}
+          GITHUB_PR_TOKEN: ${{ secrets.GITHUB_PR_TOKEN }}
+          WORKER_BASE_URL: ${{ vars.WORKER_BASE_URL }}
+          AGENT_CALLBACK_SECRET: ${{ secrets.AGENT_CALLBACK_SECRET }}
+        run: |
+          python -m coding_agent.cli publish-pr \
+            --task-id "$TASK_ID" \
+            --repo-dir target-repo \
+            --output-dir agent-output \
+            --github-output "$GITHUB_OUTPUT"
+
+  # ============================================================================
+  # JOB 3: Fallback failure/cancellation reporter if Job 1 or Job 2 crashes.
+  # ============================================================================
+  report_failure:
+    name: Report Unexpected Failure or Cancellation
+    needs: [run_agent, publish_pr]
+    if: failure() || cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout agent codebase
+        uses: actions/checkout@v4
+        with:
+          path: agent-app
+          persist-credentials: false
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install agent dependencies
+        run: |
+          pip install -r agent-app/apps/coding-agent/requirements.lock
+          pip install --no-deps -e agent-app/apps/coding-agent
+
+      - name: Notify Worker if not already reported
+        if: needs.run_agent.outputs.reported != 'true' && needs.publish_pr.outputs.reported != 'true'
+        env:
+          TASK_ID: ${{ inputs.task_id }}
+          RUN_STATUS: ${{ cancelled() && 'CANCELLED' || 'FAILED' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          WORKER_BASE_URL: ${{ vars.WORKER_BASE_URL }}
+          AGENT_CALLBACK_SECRET: ${{ secrets.AGENT_CALLBACK_SECRET }}
+        run: |
+          python -m coding_agent.cli report-failure \
+            --task-id "$TASK_ID" \
+            --status "$RUN_STATUS" \
+            --message "Workflow завершился аварийно или был отменён ($RUN_URL)."

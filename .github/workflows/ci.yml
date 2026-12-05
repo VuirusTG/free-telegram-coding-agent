@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  worker-tests:
+    name: TypeScript Worker Typecheck & Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: apps/telegram-worker/package-lock.json
+
+      - name: Install Worker dependencies
+        working-directory: apps/telegram-worker
+        run: npm ci
+
+      - name: TypeScript typecheck
+        working-directory: apps/telegram-worker
+        run: npm run typecheck
+
+      - name: Run Worker tests
+        working-directory: apps/telegram-worker
+        run: npm test
+
+  agent-tests:
+    name: Python Coding Agent & Workflow Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: |
+          pip install -r apps/coding-agent/requirements.lock
+          pip install pytest==9.1.1
+          pip install --no-deps -e apps/coding-agent
+
+      - name: Run pytest
+        env:
+          PYTHONPATH: apps/coding-agent
+        run: pytest tests/agent tests/workflow -v
