@@ -55,11 +55,15 @@ export function splitTelegramMessage(text: string, maxLen: number = TELEGRAM_SAF
   return chunks.length > 0 ? chunks : [""];
 }
 
+export interface InlineKeyboardMarkup {
+  inline_keyboard: Array<Array<{ text: string; callback_data: string }>>;
+}
+
 export async function sendTelegramMessage(
   env: Env,
   chatId: string | number,
   text: string,
-  options: { parseMode?: "HTML" | null; fetcher?: FetchLike } = {}
+  options: { parseMode?: "HTML" | null; replyMarkup?: InlineKeyboardMarkup; fetcher?: FetchLike } = {}
 ): Promise<void> {
   const token = env.TELEGRAM_BOT_TOKEN?.trim();
   if (!token) {
@@ -71,7 +75,9 @@ export async function sendTelegramMessage(
   const chunks = splitTelegramMessage(masked, TELEGRAM_SAFE_CHUNK_SIZE);
   const url = `https://api.telegram.org/bot${token}/sendMessage`;
 
-  for (const chunk of chunks) {
+  for (let idx = 0; idx < chunks.length; idx += 1) {
+    const chunk = chunks[idx] ?? "";
+    const isLast = idx === chunks.length - 1;
     const body: Record<string, unknown> = {
       chat_id: chatId,
       text: chunk,
@@ -79,6 +85,9 @@ export async function sendTelegramMessage(
     };
     if (parseMode) {
       body.parse_mode = parseMode;
+    }
+    if (isLast && options.replyMarkup) {
+      body.reply_markup = options.replyMarkup;
     }
 
     let sent = false;
@@ -139,6 +148,29 @@ export async function deleteTelegramMessage(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ chat_id: chatId, message_id: messageId }),
+    });
+    return resp.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function answerCallbackQuery(
+  env: Env,
+  callbackQueryId: string,
+  text?: string,
+  fetcher: FetchLike = fetch
+): Promise<boolean> {
+  const token = env.TELEGRAM_BOT_TOKEN?.trim();
+  if (!token || !callbackQueryId) return false;
+  try {
+    const resp = await fetcher(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        callback_query_id: callbackQueryId,
+        text: text ? maskSecrets(text, env).slice(0, 180) : undefined,
+      }),
     });
     return resp.ok;
   } catch {

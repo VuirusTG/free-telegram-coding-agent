@@ -166,7 +166,10 @@ export async function fetchProviderModels(
   const providerCfg = resolveProviderConfig(targetProvider, settings.customBaseUrl, env);
   const keyInfo = await resolveProviderApiKey(env.DB, env, providerCfg.id);
 
-  const headers: Record<string, string> = { Accept: "application/json" };
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+    "User-Agent": "free-telegram-coding-agent",
+  };
   if (keyInfo.apiKey) {
     headers.Authorization = `Bearer ${keyInfo.apiKey}`;
   }

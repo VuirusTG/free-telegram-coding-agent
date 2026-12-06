@@ -667,4 +667,84 @@ describe("Telegram Worker Security, Idempotency & State Flow", () => {
     expect(rcJson2.coding_provider).toBe("openrouter");
     expect(rcJson2.api_key).toBe(orKey);
   });
+
+  it("supports free coding model presets, aliases, inline keyboard buttons, and authorized callback_query", async () => {
+    const { fetcher, calls } = createMockFetch();
+
+    // 1. /model without args shows presets and inline keyboard
+    await handleRequest(makeTelegramRequest(9201, 777000111, "/model"), env, fetcher);
+    const modelMsgBody = JSON.parse(calls.find((c) => c.url.includes("sendMessage"))!.body!) as {
+      text: string;
+      reply_markup?: { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> };
+    };
+    expect(modelMsgBody.text).toContain("qwen/qwen3-coder:free");
+    expect(modelMsgBody.text).toContain("deepseek/deepseek-r1:free");
+    expect(modelMsgBody.text).toContain("z-ai/glm-4.5-air:free");
+    expect(modelMsgBody.text).toContain("openai/gpt-oss-120b:free");
+    expect(modelMsgBody.text).toContain("mistralai/mistral-small-3.1-24b-instruct:free");
+    expect(modelMsgBody.reply_markup?.inline_keyboard.length).toBeGreaterThanOrEqual(5);
+
+    // 2. Select via short aliases and numeric index
+    await handleRequest(makeTelegramRequest(9202, 777000111, "/model coding glm45"), env, fetcher);
+    await handleRequest(makeTelegramRequest(9203, 777000111, "/model chat 9"), env, fetcher);
+    const codingRow = await db
+      .prepare("SELECT setting_value FROM bot_settings WHERE setting_key = 'coding_model_id'")
+      .first<{ setting_value: string }>();
+    const chatRow = await db
+      .prepare("SELECT setting_value FROM bot_settings WHERE setting_key = 'chat_model_id'")
+      .first<{ setting_value: string }>();
+    expect(codingRow?.setting_value).toBe("z-ai/glm-4.5-air:free");
+    expect(chatRow?.setting_value).toBe("mistralai/mistral-small-3.1-24b-instruct:free");
+
+    // 3. Reject unauthorized callback_query
+    const badCb = await handleRequest(
+      new Request("https://worker.example/webhook/telegram", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Telegram-Bot-Api-Secret-Token": env.TELEGRAM_WEBHOOK_SECRET,
+        },
+        body: JSON.stringify({
+          update_id: 9204,
+          callback_query: {
+            id: "cb-bad",
+            from: { id: 999999999 },
+            data: "mdl:set:code:qwen3",
+          },
+        }),
+      }),
+      env,
+      fetcher
+    );
+    expect(badCb.status).toBe(403);
+
+    // 4. Authorized callback_query updates model and answers callback
+    const beforeCb = calls.length;
+    const okCb = await handleRequest(
+      new Request("https://worker.example/webhook/telegram", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Telegram-Bot-Api-Secret-Token": env.TELEGRAM_WEBHOOK_SECRET,
+        },
+        body: JSON.stringify({
+          update_id: 9205,
+          callback_query: {
+            id: "cb-ok-1",
+            from: { id: 777000111 },
+            message: { message_id: 10, chat: { id: 777000111, type: "private" }, date: 1700000000 },
+            data: "mdl:set:code:qwen3",
+          },
+        }),
+      }),
+      env,
+      fetcher
+    );
+    expect(okCb.status).toBe(200);
+    expect(calls.slice(beforeCb).some((c) => c.url.includes("answerCallbackQuery"))).toBe(true);
+    const updatedCoding = await db
+      .prepare("SELECT setting_value FROM bot_settings WHERE setting_key = 'coding_model_id'")
+      .first<{ setting_value: string }>();
+    expect(updatedCoding?.setting_value).toBe("qwen/qwen3-coder:free");
+  });
 });

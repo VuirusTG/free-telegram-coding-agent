@@ -18,8 +18,11 @@ import { cancelGitHubWorkflowRun, tryDispatchTask } from "./github";
 import { fetchProviderModels, getProviderDailyLimit, sendOpenRouterChat } from "./openrouter";
 import {
   clearProviderApiKey,
+  FREE_CODING_PRESETS,
+  findModelPreset,
   isValidCustomBaseUrl,
   normalizeProviderId,
+  resolveModelInput,
   resolveProviderApiKey,
   resolveProviderConfig,
   saveProviderApiKey,
@@ -32,6 +35,7 @@ import {
   isValidModelId,
 } from "./security";
 import {
+  answerCallbackQuery,
   deleteTelegramMessage,
   escapeHtml,
   formatHelpMessage,
@@ -39,8 +43,9 @@ import {
   formatTaskLine,
   formatUsageMessage,
   sendTelegramMessage,
+  type InlineKeyboardMarkup,
 } from "./telegram";
-import type { Env, FetchLike, TelegramMessage } from "./types";
+import type { Env, FetchLike, TelegramCallbackQuery, TelegramMessage } from "./types";
 
 function generateTaskId(): string {
   const now = new Date();
@@ -79,6 +84,116 @@ async function handleChatTurn(
     : (res.modelId ?? "model");
   const header = `<b>💬 ${escapeHtml(title)}</b>\n`;
   await sendTelegramMessage(env, chatId, `${header}${escapeHtml(res.reply ?? "")}`, { fetcher });
+}
+
+function buildModelKeyboard(scope: "both" | "coding" | "chat" = "both"): InlineKeyboardMarkup {
+  const scopeTag = scope === "coding" ? "code" : scope === "chat" ? "chat" : "both";
+  const rows: Array<Array<{ text: string; callback_data: string }>> = [
+    [
+      { text: scope === "both" ? "✓ Оба режима" : "Оба режима", callback_data: "mdl:scope:both" },
+      { text: scope === "coding" ? "✓ Кодинг" : "Кодинг", callback_data: "mdl:scope:coding" },
+      { text: scope === "chat" ? "✓ Общение" : "Общение", callback_data: "mdl:scope:chat" },
+    ],
+  ];
+  for (let i = 0; i < FREE_CODING_PRESETS.length; i += 2) {
+    const row: Array<{ text: string; callback_data: string }> = [];
+    for (const preset of FREE_CODING_PRESETS.slice(i, i + 2)) {
+      row.push({
+        text: preset.label.replace(" (:free)", ""),
+        callback_data: `mdl:set:${scopeTag}:${preset.key}`,
+      });
+    }
+    rows.push(row);
+  }
+  return { inline_keyboard: rows };
+}
+
+async function applyModelSelection(
+  env: Env,
+  scope: "both" | "coding" | "chat",
+  rawInput: string
+): Promise<{ ok: true; modelId: string; message: string } | { ok: false; error: string }> {
+  const settings = await getBotSettings(env.DB, env);
+  const resolved = resolveModelInput(rawInput);
+  if (!isValidModelId(resolved)) {
+    return {
+      ok: false,
+      error: "Некорректный ID модели. Допустимы символы A-Z, a-z, 0-9, '.', '_', '-', ':', '/'.",
+    };
+  }
+
+  if (scope === "both" || scope === "coding") {
+    await setBotSetting(env.DB, "coding_model_id", resolved);
+  }
+  if (scope === "both" || scope === "chat") {
+    await setBotSetting(env.DB, "chat_model_id", resolved);
+  }
+
+  const scopeLabel =
+    scope === "both" ? "кодинга и общения" : scope === "coding" ? "кодинга" : "общения";
+  const activeProv = scope === "chat" ? settings.chatProvider : settings.codingProvider;
+  const warning =
+    activeProv === "openrouter" && !isFreeModelId(resolved)
+      ? "\n\n⚠️ Модель не имеет суффикса <code>:free</code>. На OpenRouter возможен расход баланса (на нулевом аккаунте запросы будут отклонены)."
+      : "";
+
+  return {
+    ok: true,
+    modelId: resolved,
+    message: `✅ Модель для ${scopeLabel} обновлена: <code>${escapeHtml(resolved)}</code>${warning}`,
+  };
+}
+
+export async function handleCallbackQuery(
+  env: Env,
+  query: TelegramCallbackQuery,
+  fetcher: FetchLike = fetch
+): Promise<void> {
+  const data = query.data?.trim() ?? "";
+  const chatId = query.message?.chat.id ?? query.from.id;
+
+  if (data.startsWith("mdl:scope:")) {
+    const rawScope = data.slice("mdl:scope:".length);
+    const scope: "both" | "coding" | "chat" =
+      rawScope === "coding" ? "coding" : rawScope === "chat" ? "chat" : "both";
+    const scopeLabel =
+      scope === "both" ? "кодинга и общения" : scope === "coding" ? "кодинга" : "общения";
+    await answerCallbackQuery(env, query.id, `Режим выбора: ${scopeLabel}`, fetcher);
+    await sendTelegramMessage(
+      env,
+      chatId,
+      `Выберите модель для <b>${scopeLabel}</b> нажатием на кнопку:`,
+      { replyMarkup: buildModelKeyboard(scope), fetcher }
+    );
+    return;
+  }
+
+  if (data.startsWith("mdl:set:")) {
+    const parts = data.split(":");
+    const rawScope = parts[2] ?? "both";
+    const presetKey = parts[3] ?? "";
+    const scope: "both" | "coding" | "chat" =
+      rawScope === "code" || rawScope === "coding"
+        ? "coding"
+        : rawScope === "chat"
+          ? "chat"
+          : "both";
+    const preset = findModelPreset(presetKey);
+    if (!preset) {
+      await answerCallbackQuery(env, query.id, "Пресет не найден", fetcher);
+      return;
+    }
+    const res = await applyModelSelection(env, scope, preset.id);
+    if (!res.ok) {
+      await answerCallbackQuery(env, query.id, res.error, fetcher);
+      return;
+    }
+    await answerCallbackQuery(env, query.id, `Выбрано: ${preset.label}`, fetcher);
+    await sendTelegramMessage(env, chatId, res.message, { fetcher });
+    return;
+  }
+
+  await answerCallbackQuery(env, query.id, "Неизвестное действие", fetcher);
 }
 
 export async function handleOwnerMessage(
@@ -471,20 +586,29 @@ export async function handleOwnerMessage(
     case "/model": {
       const settings = await getBotSettings(env.DB, env);
       if (!args) {
+        const presetLines = FREE_CODING_PRESETS.map(
+          (p, idx) =>
+            `${idx + 1}. <code>${escapeHtml(p.key)}</code> — <b>${escapeHtml(p.label)}</b>\n    <code>${escapeHtml(p.id)}</code> — ${escapeHtml(p.description)}`
+        );
         const msg = [
           "<b>🧠 Выбранные модели и поставщики</b>",
           `• Кодинг (<code>/task</code>): <code>${escapeHtml(settings.codingProvider)}</code> / <code>${escapeHtml(settings.codingModelId)}</code>`,
           `• Общение (<code>/chat</code>): <code>${escapeHtml(settings.chatProvider)}</code> / <code>${escapeHtml(settings.chatModelId)}</code>`,
           `• Режим обычных сообщений: <code>${settings.inputMode}</code>`,
           "",
-          "<b>Как изменить:</b>",
-          "• <code>/model &lt;model_id&gt;</code> — задать модель сразу для кодинга и общения",
-          "• <code>/model coding &lt;model_id&gt;</code> — только для кодинга",
-          "• <code>/model chat &lt;model_id&gt;</code> — только для общения",
+          "<b>Быстрые пресеты бесплатных моделей (можно нажать кнопку ниже или ввести алиас/номер):</b>",
+          ...presetLines,
+          "",
+          "<b>Команды:</b>",
+          "• <code>/model qwen3</code> или <code>/model coding r1</code> или <code>/model chat v3</code>",
+          "• <code>/model &lt;любой_model_id&gt;</code> — указать произвольный ID",
           "• <code>/model reset</code> — сбросить к настройкам по умолчанию",
-          "• <code>/models</code> — показать доступные модели активного поставщика",
+          "• <code>/models</code> — проверить живой каталог активного поставщика",
         ].join("\n");
-        await sendTelegramMessage(env, chatId, msg, { fetcher });
+        await sendTelegramMessage(env, chatId, msg, {
+          replyMarkup: buildModelKeyboard("both"),
+          fetcher,
+        });
         return;
       }
 
@@ -503,59 +627,76 @@ export async function handleOwnerMessage(
 
       const parts = args.split(/\s+/).filter(Boolean);
       let target: "both" | "coding" | "chat" = "both";
-      let modelId = "";
+      let modelInput = "";
       if (parts.length >= 2 && ["coding", "code", "chat"].includes(parts[0]!.toLowerCase())) {
         const scope = parts[0]!.toLowerCase();
         target = scope === "chat" ? "chat" : "coding";
-        modelId = parts[1]!;
+        modelInput = parts[1]!;
       } else if (parts.length === 1) {
-        modelId = parts[0]!;
+        modelInput = parts[0]!;
       } else {
         await sendTelegramMessage(
           env,
           chatId,
-          "Некорректный формат. Используйте <code>/model &lt;id&gt;</code>, <code>/model coding &lt;id&gt;</code> или <code>/model chat &lt;id&gt;</code>.",
+          "Некорректный формат. Используйте <code>/model &lt;id|алиас&gt;</code>, <code>/model coding &lt;id|алиас&gt;</code> или <code>/model chat &lt;id|алиас&gt;</code>.",
           { fetcher }
         );
         return;
       }
 
-      if (!isValidModelId(modelId)) {
-        await sendTelegramMessage(
-          env,
-          chatId,
-          "Некорректный ID модели. Допустимы символы A-Z, a-z, 0-9, '.', '_', '-', ':', '/'.",
-          { fetcher }
-        );
+      const applied = await applyModelSelection(env, target, modelInput);
+      if (!applied.ok) {
+        await sendTelegramMessage(env, chatId, applied.error, { fetcher });
         return;
       }
-
-      if (target === "both" || target === "coding") {
-        await setBotSetting(env.DB, "coding_model_id", modelId);
-      }
-      if (target === "both" || target === "chat") {
-        await setBotSetting(env.DB, "chat_model_id", modelId);
-      }
-
-      const scopeLabel =
-        target === "both" ? "кодинга и общения" : target === "coding" ? "кодинга" : "общения";
-      const activeProv = target === "chat" ? settings.chatProvider : settings.codingProvider;
-      const warning =
-        activeProv === "openrouter" && !isFreeModelId(modelId)
-          ? "\n\n⚠️ Модель не имеет суффикса <code>:free</code>. На OpenRouter возможен расход баланса (на нулевом аккаунте запросы будут отклонены)."
-          : "";
-      await sendTelegramMessage(
-        env,
-        chatId,
-        `✅ Модель для ${scopeLabel} обновлена: <code>${escapeHtml(modelId)}</code>${warning}`,
-        { fetcher }
-      );
+      await sendTelegramMessage(env, chatId, applied.message, { fetcher });
       return;
     }
 
     case "/models": {
+      const settings = await getBotSettings(env.DB, env);
       const provOverride = args ? normalizeProviderId(args) ?? undefined : undefined;
+      const targetProv = provOverride ?? settings.chatProvider;
       const res = await fetchProviderModels(env, provOverride, fetcher);
+
+      if (targetProv === "openrouter") {
+        const liveIds = res.ok ? new Set(res.models.map((m) => m.id)) : null;
+        const presetLines = FREE_CODING_PRESETS.map((p, idx) => {
+          const status = liveIds
+            ? liveIds.has(p.id)
+              ? "🟢"
+              : "⚪"
+            : "🔹";
+          return `${idx + 1}. ${status} <b>${escapeHtml(p.label)}</b> — <code>${escapeHtml(p.id)}</code>\n    <i>${escapeHtml(p.description)}</i>`;
+        });
+        const extraLive = res.ok
+          ? res.models
+              .filter((m) => !FREE_CODING_PRESETS.some((p) => p.id === m.id))
+              .slice(0, 12)
+              .map((m) => {
+                const ctx = m.contextLength ? ` (${Math.round(m.contextLength / 1000)}k ctx)` : "";
+                return `• <code>${escapeHtml(m.id)}</code>${ctx}`;
+              })
+          : [];
+        const lines = [
+          "<b>🆓 Бесплатные модели OpenRouter для кодинга и чата:</b>",
+          liveIds
+            ? "<i>🟢 подтверждена в живом каталоге сейчас, ⚪ может временно отсутствовать/ротироваться</i>"
+            : "<i>Каталог OpenRouter временно не ответил — показаны быстрые пресеты (нажмите кнопку ниже):</i>",
+          "",
+          ...presetLines,
+        ];
+        if (extraLive.length > 0) {
+          lines.push("", "<b>Другие доступные :free модели сейчас:</b>", ...extraLive);
+        }
+        lines.push("", "Нажмите кнопку ниже или введите <code>/model &lt;алиас|id&gt;</code>.");
+        await sendTelegramMessage(env, chatId, lines.join("\n"), {
+          replyMarkup: buildModelKeyboard("both"),
+          fetcher,
+        });
+        return;
+      }
+
       if (!res.ok) {
         await sendTelegramMessage(env, chatId, `⚠️ ${escapeHtml(res.error)}`, { fetcher });
         return;
@@ -569,11 +710,8 @@ export async function handleOwnerMessage(
         );
         return;
       }
-      const title = res.filterFree
-        ? `<b>🆓 Бесплатные модели ${escapeHtml(res.providerName)} (нажмите на ID, чтобы скопировать):</b>`
-        : `<b>🧠 Доступные модели ${escapeHtml(res.providerName)} (топ ${res.models.length}, нажмите на ID):</b>`;
       const lines = [
-        title,
+        `<b>🧠 Доступные модели ${escapeHtml(res.providerName)} (топ ${res.models.length}, нажмите на ID):</b>`,
         "",
         ...res.models.map((m) => {
           const ctx = m.contextLength ? ` (${Math.round(m.contextLength / 1000)}k ctx)` : "";

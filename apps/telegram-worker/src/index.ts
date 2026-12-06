@@ -1,5 +1,5 @@
 import { handleAgentCallback } from "./callbacks";
-import { handleOwnerMessage } from "./commands";
+import { handleCallbackQuery, handleOwnerMessage } from "./commands";
 import { claimUpdateId } from "./db";
 import { getAllowedRepos } from "./repos";
 import { isAuthorizedOwner, maskSecrets, verifyTelegramWebhook } from "./security";
@@ -47,7 +47,7 @@ export async function handleRequest(
         body: JSON.stringify({
           url: webhookUrl,
           secret_token: env.TELEGRAM_WEBHOOK_SECRET.trim(),
-          allowed_updates: ["message"],
+          allowed_updates: ["message", "callback_query"],
         }),
       });
       const setData = await setResp.json();
@@ -83,6 +83,20 @@ export async function handleRequest(
 
     if (typeof update.update_id !== "number") {
       return new Response("Bad Request", { status: 400 });
+    }
+
+    const callbackQuery = update.callback_query;
+    if (callbackQuery) {
+      if (!isAuthorizedOwner(callbackQuery.from?.id, env)) {
+        return new Response("Forbidden", { status: 403 });
+      }
+      const chatId = String(callbackQuery.message?.chat.id ?? callbackQuery.from.id);
+      const isFresh = await claimUpdateId(env.DB, update.update_id, chatId);
+      if (!isFresh) {
+        return new Response("OK", { status: 200 });
+      }
+      await handleCallbackQuery(env, callbackQuery, fetcher);
+      return new Response("OK", { status: 200 });
     }
 
     const message = update.message;

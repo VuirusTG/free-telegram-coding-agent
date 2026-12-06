@@ -4,6 +4,104 @@ import type { Env } from "./types";
 
 export type ProviderId = "openrouter" | "anymodel" | "custom";
 
+export interface ModelPreset {
+  key: string;
+  id: string;
+  label: string;
+  description: string;
+  aliases: string[];
+}
+
+export const FREE_CODING_PRESETS: readonly ModelPreset[] = [
+  {
+    key: "auto",
+    id: "openrouter/free",
+    label: "OpenRouter Auto (:free)",
+    description: "Автоматический выбор рабочей бесплатной модели",
+    aliases: ["auto", "free", "router"],
+  },
+  {
+    key: "qwen3",
+    id: "qwen/qwen3-coder:free",
+    label: "Qwen3 Coder (:free)",
+    description: "Лучший выбор для генерации и правки кода",
+    aliases: ["qwen3", "qwen3-coder", "qwen-coder"],
+  },
+  {
+    key: "qwen25",
+    id: "qwen/qwen-2.5-coder-32b-instruct:free",
+    label: "Qwen2.5 Coder 32B (:free)",
+    description: "Проверенная модель для генерации и правки кода",
+    aliases: ["qwen25", "qwen2.5", "qwen-2.5", "32b"],
+  },
+  {
+    key: "r1",
+    id: "deepseek/deepseek-r1:free",
+    label: "DeepSeek R1 (:free)",
+    description: "Сложный дебаг, архитектура и пошаговый reasoning",
+    aliases: ["r1", "deepseek-r1"],
+  },
+  {
+    key: "v3",
+    id: "deepseek/deepseek-chat-v3-0324:free",
+    label: "DeepSeek V3 / Chat (:free)",
+    description: "Универсальный кодинг, объяснения, рефакторинг",
+    aliases: ["v3", "deepseek-v3", "deepseek-chat"],
+  },
+  {
+    key: "glm45",
+    id: "z-ai/glm-4.5-air:free",
+    label: "GLM-4.5 Air (:free)",
+    description: "Хорошо подходит для агентных задач и tool use",
+    aliases: ["glm", "glm45", "glm-4.5", "glm-4.5-air"],
+  },
+  {
+    key: "gptoss",
+    id: "openai/gpt-oss-120b:free",
+    label: "GPT-OSS-120B (:free)",
+    description: "Сильный универсал (может быть медленнее)",
+    aliases: ["gptoss", "gpt-oss", "120b"],
+  },
+  {
+    key: "llama33",
+    id: "meta-llama/llama-3.3-70b-instruct:free",
+    label: "Llama 3.3 70B (:free)",
+    description: "Надёжный запасной вариант",
+    aliases: ["llama", "llama33", "llama-3.3", "70b"],
+  },
+  {
+    key: "mistral",
+    id: "mistralai/mistral-small-3.1-24b-instruct:free",
+    label: "Mistral Small 3.1 24B (:free)",
+    description: "Быстрая модель для простых задач",
+    aliases: ["mistral", "mistral-small", "24b"],
+  },
+];
+
+export function findModelPreset(input: string): ModelPreset | null {
+  const clean = input.trim().toLowerCase();
+  if (!clean) return null;
+  if (/^\d+$/.test(clean)) {
+    const idx = Number.parseInt(clean, 10) - 1;
+    if (idx >= 0 && idx < FREE_CODING_PRESETS.length) {
+      return FREE_CODING_PRESETS[idx] ?? null;
+    }
+  }
+  return (
+    FREE_CODING_PRESETS.find(
+      (p) =>
+        p.key.toLowerCase() === clean ||
+        p.id.toLowerCase() === clean ||
+        p.aliases.some((a) => a.toLowerCase() === clean)
+    ) ?? null
+  );
+}
+
+export function resolveModelInput(input: string): string {
+  const preset = findModelPreset(input);
+  return preset ? preset.id : input.trim();
+}
+
 export interface ProviderConfig {
   id: ProviderId;
   displayName: string;
