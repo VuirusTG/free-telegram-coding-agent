@@ -551,4 +551,32 @@ describe("Telegram Worker Security, Idempotency & State Flow", () => {
     const rcSwitchMsg = JSON.parse(calls.slice(beforeRc).find((c) => c.url.includes("sendMessage"))!.body!).text as string;
     expect(rcSwitchMsg).toContain("Бот по Клубу Романтики");
   });
+
+  it("registers Telegram webhook via Worker /internal/setup-webhook only with valid webhook secret", async () => {
+    const { fetcher, calls } = createMockFetch();
+    const badResp = await handleRequest(
+      new Request("https://worker.example/internal/setup-webhook", {
+        method: "POST",
+        headers: { "X-Telegram-Bot-Api-Secret-Token": "wrong" },
+      }),
+      env,
+      fetcher
+    );
+    expect(badResp.status).toBe(401);
+
+    const okResp = await handleRequest(
+      new Request("https://worker.example/internal/setup-webhook", {
+        method: "POST",
+        headers: { "X-Telegram-Bot-Api-Secret-Token": env.TELEGRAM_WEBHOOK_SECRET },
+      }),
+      env,
+      fetcher
+    );
+    expect(okResp.status).toBe(200);
+    const data = (await okResp.json()) as { ok: boolean; webhook_url: string };
+    expect(data.ok).toBe(true);
+    expect(data.webhook_url).toBe("https://worker.example/webhook/telegram");
+    expect(calls.some((c) => c.url.includes("/setWebhook"))).toBe(true);
+    expect(calls.some((c) => c.url.includes("/getWebhookInfo"))).toBe(true);
+  });
 });

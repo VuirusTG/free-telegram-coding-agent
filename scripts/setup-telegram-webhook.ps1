@@ -1,19 +1,20 @@
 ﻿$ErrorActionPreference = "Stop"
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-if (-not $env:TELEGRAM_BOT_TOKEN) { throw "Укажите TELEGRAM_BOT_TOKEN" }
-if (-not $env:TELEGRAM_WEBHOOK_SECRET) { throw "Укажите TELEGRAM_WEBHOOK_SECRET" }
-if (-not $env:WORKER_BASE_URL) { throw "Укажите WORKER_BASE_URL" }
+$workerBase = if ($env:WORKER_BASE_URL) { $env:WORKER_BASE_URL.TrimEnd('/') } else {
+    $inputUrl = Read-Host "Введите WORKER_BASE_URL (Enter для https://free-telegram-coding-agent.janjez8.workers.dev)"
+    if ($inputUrl) { $inputUrl.TrimEnd('/') } else { "https://free-telegram-coding-agent.janjez8.workers.dev" }
+}
 
-$webhookUrl = "$($env:WORKER_BASE_URL.TrimEnd('/'))/webhook/telegram"
-$body = @{
-    url = $webhookUrl
-    secret_token = $env:TELEGRAM_WEBHOOK_SECRET
-    allowed_updates = @("message")
-} | ConvertTo-Json
+$webhookSecret = if ($env:TELEGRAM_WEBHOOK_SECRET) { $env:TELEGRAM_WEBHOOK_SECRET.Trim() } else {
+    (Read-Host "Введите TELEGRAM_WEBHOOK_SECRET").Trim()
+}
+if (-not $webhookSecret) { throw "TELEGRAM_WEBHOOK_SECRET обязателен." }
 
-$resp = Invoke-RestMethod -Method Post -Uri "https://api.telegram.org/bot$($env:TELEGRAM_BOT_TOKEN)/setWebhook" -ContentType "application/json" -Body $body
-$resp | ConvertTo-Json -Depth 4
+$setupUrl = "$workerBase/internal/setup-webhook"
+Write-Host "Регистрация Telegram Webhook через Cloudflare Worker ($setupUrl)..." -ForegroundColor Cyan
 
-$info = Invoke-RestMethod -Method Get -Uri "https://api.telegram.org/bot$($env:TELEGRAM_BOT_TOKEN)/getWebhookInfo"
-$info | ConvertTo-Json -Depth 4
+$resp = & curl.exe -fsS -X POST $setupUrl -H "X-Telegram-Bot-Api-Secret-Token: $webhookSecret"
+if ($LASTEXITCODE -ne 0) {
+    throw "Ошибка при вызове $setupUrl (код $LASTEXITCODE). Проверьте TELEGRAM_WEBHOOK_SECRET и деплой Worker."
+}
+$resp
