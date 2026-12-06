@@ -1,4 +1,5 @@
 ﻿$ErrorActionPreference = "Stop"
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 if (-not $env:TELEGRAM_BOT_TOKEN) { throw "Укажите TELEGRAM_BOT_TOKEN" }
 if (-not $env:TELEGRAM_WEBHOOK_SECRET) { throw "Укажите TELEGRAM_WEBHOOK_SECRET" }
