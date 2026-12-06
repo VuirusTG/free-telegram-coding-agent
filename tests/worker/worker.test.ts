@@ -60,7 +60,7 @@ function createMockFetch(
     if (url.includes("api.github.com") && url.includes("/cancel")) {
       return new Response(null, { status: 202 });
     }
-    if (url.includes("openrouter.ai/api/v1/chat/completions")) {
+    if (url.includes("openrouter.ai/api/v1/chat/completions") || url.includes("anymodel.org/v1/chat/completions")) {
       const status = options.openrouterStatus ?? 200;
       if (status !== 200) {
         return new Response("OpenRouter limit", { status });
@@ -79,6 +79,17 @@ function createMockFetch(
             { id: "openrouter/free", name: "OpenRouter Free", context_length: 128000, pricing: { prompt: "0", completion: "0" } },
             { id: "qwen/qwen3-coder:free", name: "Qwen3 Coder Free", context_length: 32000, pricing: { prompt: "0", completion: "0" } },
             { id: "openai/gpt-4o", name: "GPT-4o", context_length: 128000, pricing: { prompt: "0.000005", completion: "0.000015" } },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    if (url.includes("anymodel.org/v1/models")) {
+      return new Response(
+        JSON.stringify({
+          data: [
+            { id: "openai/gpt-4o-mini", name: "GPT-4o Mini", context_length: 128000 },
+            { id: "anthropic/claude-sonnet-4", name: "Claude Sonnet 4", context_length: 200000 },
           ],
         }),
         { status: 200 }
@@ -578,5 +589,82 @@ describe("Telegram Worker Security, Idempotency & State Flow", () => {
     expect(data.webhook_url).toBe("https://worker.example/webhook/telegram");
     expect(calls.some((c) => c.url.includes("/setWebhook"))).toBe(true);
     expect(calls.some((c) => c.url.includes("/getWebhookInfo"))).toBe(true);
+  });
+
+  it("supports switching AI providers (OpenRouter <-> AnyModel) with isolated keys and SSRF guard", async () => {
+    const { fetcher, calls } = createMockFetch({ openrouterReply: "Ответ AnyModel" });
+    const orKey = "sk-or-v1-openrouterkey1234567890abcd";
+    const amKey = "am_anymodelkey1234567890abcdef";
+
+    // Store separate keys for OpenRouter and AnyModel
+    await handleRequest(makeTelegramRequest(9101, 777000111, `/setkey openrouter ${orKey}`), env, fetcher);
+    await handleRequest(makeTelegramRequest(9102, 777000111, `/setkey anymodel ${amKey}`), env, fetcher);
+
+    // Reject insecure / private custom URL (SSRF protection)
+    const beforeSsrf = calls.length;
+    await handleRequest(makeTelegramRequest(9103, 777000111, "/provider custom http://127.0.0.1:8080/v1"), env, fetcher);
+    const ssrfMsg = JSON.parse(calls.slice(beforeSsrf).find((c) => c.url.includes("sendMessage"))!.body!).text as string;
+    expect(ssrfMsg).toContain("https://");
+
+    // Switch to AnyModel, list models, select Claude, and chat
+    await handleRequest(makeTelegramRequest(9104, 777000111, "/provider anymodel"), env, fetcher);
+    const beforeModels = calls.length;
+    await handleRequest(makeTelegramRequest(9105, 777000111, "/models"), env, fetcher);
+    const modelsText = JSON.parse(calls.slice(beforeModels).find((c) => c.url.includes("sendMessage"))!.body!).text as string;
+    expect(modelsText).toContain("anthropic/claude-sonnet-4");
+
+    await handleRequest(makeTelegramRequest(9106, 777000111, "/model anthropic/claude-sonnet-4"), env, fetcher);
+    const beforeChat = calls.length;
+    await handleRequest(makeTelegramRequest(9107, 777000111, "/chat Привет"), env, fetcher);
+    expect(calls.slice(beforeChat).some((c) => c.url === "https://anymodel.org/v1/chat/completions")).toBe(true);
+
+    // Dispatch coding task and check runtime-config delivers AnyModel base_url + key
+    await handleRequest(makeTelegramRequest(9108, 777000111, "Добавь логгер"), env, fetcher);
+    const task = (await getRecentTasks(db, 1))[0]!;
+    const rcBody = JSON.stringify({ task_id: task.task_id });
+    const ts = String(Math.floor(Date.now() / 1000));
+    const sig = await signAgentPayload(env.AGENT_CALLBACK_SECRET, ts, rcBody);
+    const rcResp = await handleRequest(
+      new Request("https://worker.example/internal/agent/runtime-config", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Agent-Timestamp": ts,
+          "X-Agent-Signature": sig,
+        },
+        body: rcBody,
+      }),
+      env,
+      fetcher
+    );
+    const rcJson = (await rcResp.json()) as {
+      coding_provider: string;
+      coding_base_url: string;
+      coding_model_id: string;
+      api_key: string;
+    };
+    expect(rcJson.coding_provider).toBe("anymodel");
+    expect(rcJson.coding_base_url).toBe("https://anymodel.org/v1");
+    expect(rcJson.coding_model_id).toBe("anthropic/claude-sonnet-4");
+    expect(rcJson.api_key).toBe(amKey);
+
+    // Switch back to OpenRouter and verify OpenRouter key is preserved
+    await handleRequest(makeTelegramRequest(9109, 777000111, "/provider openrouter"), env, fetcher);
+    const rcResp2 = await handleRequest(
+      new Request("https://worker.example/internal/agent/runtime-config", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Agent-Timestamp": ts,
+          "X-Agent-Signature": sig,
+        },
+        body: rcBody,
+      }),
+      env,
+      fetcher
+    );
+    const rcJson2 = (await rcResp2.json()) as { coding_provider: string; api_key: string };
+    expect(rcJson2.coding_provider).toBe("openrouter");
+    expect(rcJson2.api_key).toBe(orKey);
   });
 });

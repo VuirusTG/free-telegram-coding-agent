@@ -1,6 +1,5 @@
 import {
   cancelTaskInDb,
-  clearEncryptedApiKey,
   countQueuedTasks,
   createTask,
   deleteBotSetting,
@@ -12,12 +11,20 @@ import {
   getTaskEvents,
   getTotalUsageStats,
   requeueTaskForRetry,
-  saveEncryptedApiKey,
   setBotSetting,
   utcToday,
 } from "./db";
 import { cancelGitHubWorkflowRun, tryDispatchTask } from "./github";
-import { fetchOpenRouterFreeModels, sendOpenRouterChat } from "./openrouter";
+import { fetchProviderModels, getProviderDailyLimit, sendOpenRouterChat } from "./openrouter";
+import {
+  clearProviderApiKey,
+  isValidCustomBaseUrl,
+  normalizeProviderId,
+  resolveProviderApiKey,
+  resolveProviderConfig,
+  saveProviderApiKey,
+  type ProviderId,
+} from "./providers";
 import { detectDisallowedRepoUrl, findAllowedRepo, getActiveRepo } from "./repos";
 import {
   getIntLimit,
@@ -67,7 +74,10 @@ async function handleChatTurn(
     });
     return;
   }
-  const header = `<b>💬 ${escapeHtml(res.modelId ?? "model")}</b>\n`;
+  const title = res.providerName
+    ? `${res.providerName}: ${res.modelId ?? "model"}`
+    : (res.modelId ?? "model");
+  const header = `<b>💬 ${escapeHtml(title)}</b>\n`;
   await sendTelegramMessage(env, chatId, `${header}${escapeHtml(res.reply ?? "")}`, { fetcher });
 }
 
@@ -149,9 +159,14 @@ export async function handleOwnerMessage(
         return;
       }
 
-      const keyStatus = settings.hasCustomApiKey
-        ? `установлен через Telegram (<code>${escapeHtml(settings.apiKeyHint ?? "••••")}</code>)`
-        : "из секрета GitHub Actions / Worker";
+      const keyInfo = await resolveProviderApiKey(env.DB, env, settings.codingProvider);
+      const codingProv = resolveProviderConfig(settings.codingProvider, settings.customBaseUrl, env);
+      const keyStatus =
+        keyInfo.source === "telegram"
+          ? `установлен через Telegram (<code>${escapeHtml(keyInfo.hint ?? "••••")}</code>)`
+          : keyInfo.source === "env"
+            ? "из секрета GitHub Actions / Worker"
+            : "не задан";
       const repoLines = allowed.map((r, idx) => {
         const isCurrent =
           r.alias === active.alias && r.owner === active.owner && r.repo === active.repo;
@@ -162,10 +177,11 @@ export async function handleOwnerMessage(
         "<b>📦 Разрешённые репозитории и настройки</b>",
         ...repoLines,
         "",
+        `• Поставщик (кодинг / чат): <code>${escapeHtml(codingProv.displayName)}</code> / <code>${escapeHtml(settings.chatProvider)}</code>`,
         `• Модель кодинга: <code>${escapeHtml(settings.codingModelId)}</code>`,
         `• Модель общения: <code>${escapeHtml(settings.chatModelId)}</code>`,
         `• Режим обычных сообщений: <code>${settings.inputMode}</code>`,
-        `• OpenRouter API-ключ: ${keyStatus}`,
+        `• Ключ (${escapeHtml(settings.codingProvider)}): ${keyStatus}`,
         "",
         "Переключить: <code>/repo &lt;алиас или номер&gt;</code> (например <code>/repo rc</code> или <code>/repo airdrop</code>).",
         "🔒 Произвольные внешние репозитории по-прежнему заблокированы. Автослияние PR отключено.",
@@ -220,10 +236,12 @@ export async function handleOwnerMessage(
         getBotSettings(env.DB, env),
       ]);
       const msg = formatUsageMessage(usage, totals, {
-        openrouterDaily: getIntLimit(env.OPENROUTER_DAILY_LIMIT, 45),
+        openrouterDaily: getProviderDailyLimit(env, settings.codingProvider),
         maxDailyRuns: getIntLimit(env.MAX_DAILY_WORKFLOW_RUNS, 10),
         codingModelId: settings.codingModelId,
         chatModelId: settings.chatModelId,
+        codingProvider: settings.codingProvider,
+        chatProvider: settings.chatProvider,
       });
       await sendTelegramMessage(env, chatId, msg, { fetcher });
       return;
@@ -320,13 +338,143 @@ export async function handleOwnerMessage(
       return;
     }
 
+    case "/provider": {
+      const settings = await getBotSettings(env.DB, env);
+      const [orKey, amKey, cuKey] = await Promise.all([
+        resolveProviderApiKey(env.DB, env, "openrouter"),
+        resolveProviderApiKey(env.DB, env, "anymodel"),
+        resolveProviderApiKey(env.DB, env, "custom"),
+      ]);
+
+      const fmtKey = (k: { source: string; hint: string | null }) =>
+        k.source === "none" ? "не задан" : `<code>${escapeHtml(k.hint ?? "••••")}</code> (${k.source})`;
+
+      if (!args) {
+        const codingCfg = resolveProviderConfig(settings.codingProvider, settings.customBaseUrl, env);
+        const chatCfg = resolveProviderConfig(settings.chatProvider, settings.customBaseUrl, env);
+        await sendTelegramMessage(
+          env,
+          chatId,
+          [
+            "<b>🔌 Поставщики ИИ-API</b>",
+            `• Кодинг: <b>${escapeHtml(codingCfg.displayName)}</b> (<code>${escapeHtml(codingCfg.baseUrl)}</code>)`,
+            `• Общение: <b>${escapeHtml(chatCfg.displayName)}</b> (<code>${escapeHtml(chatCfg.baseUrl)}</code>)`,
+            "",
+            "<b>Доступные поставщики и ключи:</b>",
+            `1. <code>openrouter</code> — OpenRouter (<code>https://openrouter.ai/api/v1</code>) — ключ: ${fmtKey(orKey)}`,
+            `2. <code>anymodel</code> — AnyModel (<code>https://anymodel.org/v1</code>) — ключ: ${fmtKey(amKey)}`,
+            `3. <code>custom</code> — Свой OpenAI-compatible URL${settings.customBaseUrl ? ` (<code>${escapeHtml(settings.customBaseUrl)}</code>)` : ""} — ключ: ${fmtKey(cuKey)}`,
+            "",
+            "<b>Команды:</b>",
+            "• <code>/provider anymodel</code> — переключить кодинг и общение на AnyModel",
+            "• <code>/provider openrouter</code> — переключить на OpenRouter",
+            "• <code>/provider coding &lt;id&gt;</code> / <code>/provider chat &lt;id&gt;</code> — раздельно",
+            "• <code>/provider custom https://.../v1</code> — свой HTTPS endpoint",
+            "• <code>/setkey anymodel &lt;ключ&gt;</code> — задать ключ для AnyModel",
+          ].join("\n"),
+          { fetcher }
+        );
+        return;
+      }
+
+      if (args.toLowerCase() === "reset") {
+        await deleteBotSetting(env.DB, "coding_provider");
+        await deleteBotSetting(env.DB, "chat_provider");
+        await deleteBotSetting(env.DB, "coding_model_id");
+        await deleteBotSetting(env.DB, "chat_model_id");
+        await sendTelegramMessage(
+          env,
+          chatId,
+          "♻️ Поставщик сброшен на <code>openrouter</code> (модель по умолчанию: <code>openrouter/free</code>).",
+          { fetcher }
+        );
+        return;
+      }
+
+      const parts = args.split(/\s+/).filter(Boolean);
+      if (parts[0]?.toLowerCase() === "custom" && parts[1]) {
+        const urlCheck = isValidCustomBaseUrl(parts[1]);
+        if (!urlCheck.ok) {
+          await sendTelegramMessage(env, chatId, `⛔ ${escapeHtml(urlCheck.error)}`, { fetcher });
+          return;
+        }
+        await setBotSetting(env.DB, "custom_base_url", urlCheck.normalized);
+        await setBotSetting(env.DB, "coding_provider", "custom");
+        await setBotSetting(env.DB, "chat_provider", "custom");
+        await sendTelegramMessage(
+          env,
+          chatId,
+          `✅ Включён custom OpenAI-compatible endpoint: <code>${escapeHtml(urlCheck.normalized)}</code>.\nЗадайте ключ (<code>/setkey custom &lt;ключ&gt;</code>) и модель (<code>/model &lt;id&gt;</code>).`,
+          { fetcher }
+        );
+        return;
+      }
+
+      let scope: "both" | "coding" | "chat" = "both";
+      let provRaw = parts[0] ?? "";
+      if (parts.length >= 2 && ["coding", "code", "chat"].includes(parts[0]!.toLowerCase())) {
+        scope = parts[0]!.toLowerCase() === "chat" ? "chat" : "coding";
+        provRaw = parts[1]!;
+      }
+
+      const provId = normalizeProviderId(provRaw);
+      if (!provId) {
+        await sendTelegramMessage(
+          env,
+          chatId,
+          "⛔ Неизвестный поставщик. Доступны: <code>openrouter</code>, <code>anymodel</code>, <code>custom https://.../v1</code>.",
+          { fetcher }
+        );
+        return;
+      }
+
+      if (provId === "custom" && !settings.customBaseUrl) {
+        await sendTelegramMessage(
+          env,
+          chatId,
+          "Сначала укажите HTTPS URL: <code>/provider custom https://example.com/v1</code>",
+          { fetcher }
+        );
+        return;
+      }
+
+      if (scope === "both" || scope === "coding") {
+        await setBotSetting(env.DB, "coding_provider", provId);
+        if (provId !== "openrouter" && (settings.codingModelId === "openrouter/free" || settings.codingModelId.endsWith(":free"))) {
+          await deleteBotSetting(env.DB, "coding_model_id");
+        }
+      }
+      if (scope === "both" || scope === "chat") {
+        await setBotSetting(env.DB, "chat_provider", provId);
+        if (provId !== "openrouter" && (settings.chatModelId === "openrouter/free" || settings.chatModelId.endsWith(":free"))) {
+          await deleteBotSetting(env.DB, "chat_model_id");
+        }
+      }
+
+      const updatedSettings = await getBotSettings(env.DB, env);
+      const cfg = resolveProviderConfig(provId, updatedSettings.customBaseUrl, env);
+      const provKey = await resolveProviderApiKey(env.DB, env, provId);
+      const scopeLabel = scope === "both" ? "кодинга и общения" : scope === "coding" ? "кодинга" : "общения";
+      const keyNotice =
+        provKey.source === "none"
+          ? `\n⚠️ Для <b>${escapeHtml(cfg.displayName)}</b> ещё не задан ключ: <code>/setkey ${provId} &lt;ключ&gt;</code>`
+          : `\n🔑 Ключ (${escapeHtml(provKey.hint ?? "••••")}) уже настроен.`;
+      await sendTelegramMessage(
+        env,
+        chatId,
+        `✅ Поставщик для ${scopeLabel} переключён на <b>${escapeHtml(cfg.displayName)}</b> (<code>${escapeHtml(cfg.baseUrl)}</code>).\nАктивная модель: <code>${escapeHtml(scope === "chat" ? updatedSettings.chatModelId : updatedSettings.codingModelId)}</code>\nСписок моделей: /models${keyNotice}`,
+        { fetcher }
+      );
+      return;
+    }
+
     case "/model": {
       const settings = await getBotSettings(env.DB, env);
       if (!args) {
         const msg = [
-          "<b>🧠 Выбранные модели OpenRouter</b>",
-          `• Кодинг (<code>/task</code>): <code>${escapeHtml(settings.codingModelId)}</code>`,
-          `• Общение (<code>/chat</code>): <code>${escapeHtml(settings.chatModelId)}</code>`,
+          "<b>🧠 Выбранные модели и поставщики</b>",
+          `• Кодинг (<code>/task</code>): <code>${escapeHtml(settings.codingProvider)}</code> / <code>${escapeHtml(settings.codingModelId)}</code>`,
+          `• Общение (<code>/chat</code>): <code>${escapeHtml(settings.chatProvider)}</code> / <code>${escapeHtml(settings.chatModelId)}</code>`,
           `• Режим обычных сообщений: <code>${settings.inputMode}</code>`,
           "",
           "<b>Как изменить:</b>",
@@ -334,7 +482,7 @@ export async function handleOwnerMessage(
           "• <code>/model coding &lt;model_id&gt;</code> — только для кодинга",
           "• <code>/model chat &lt;model_id&gt;</code> — только для общения",
           "• <code>/model reset</code> — сбросить к настройкам по умолчанию",
-          "• <code>/models</code> — показать актуальные бесплатные модели OpenRouter",
+          "• <code>/models</code> — показать доступные модели активного поставщика",
         ].join("\n");
         await sendTelegramMessage(env, chatId, msg, { fetcher });
         return;
@@ -391,9 +539,11 @@ export async function handleOwnerMessage(
 
       const scopeLabel =
         target === "both" ? "кодинга и общения" : target === "coding" ? "кодинга" : "общения";
-      const warning = isFreeModelId(modelId)
-        ? ""
-        : "\n\n⚠️ Модель не имеет суффикса <code>:free</code>. При использовании собственного ключа OpenRouter возможен расход баланса (без платных списаний на нулевом аккаунте).";
+      const activeProv = target === "chat" ? settings.chatProvider : settings.codingProvider;
+      const warning =
+        activeProv === "openrouter" && !isFreeModelId(modelId)
+          ? "\n\n⚠️ Модель не имеет суффикса <code>:free</code>. На OpenRouter возможен расход баланса (на нулевом аккаунте запросы будут отклонены)."
+          : "";
       await sendTelegramMessage(
         env,
         chatId,
@@ -404,19 +554,26 @@ export async function handleOwnerMessage(
     }
 
     case "/models": {
-      const res = await fetchOpenRouterFreeModels(env, fetcher);
+      const provOverride = args ? normalizeProviderId(args) ?? undefined : undefined;
+      const res = await fetchProviderModels(env, provOverride, fetcher);
       if (!res.ok) {
         await sendTelegramMessage(env, chatId, `⚠️ ${escapeHtml(res.error)}`, { fetcher });
         return;
       }
       if (res.models.length === 0) {
-        await sendTelegramMessage(env, chatId, "Бесплатные модели в каталоге OpenRouter не найдены.", {
-          fetcher,
-        });
+        await sendTelegramMessage(
+          env,
+          chatId,
+          `Модели в каталоге ${escapeHtml(res.providerName)} не найдены.`,
+          { fetcher }
+        );
         return;
       }
+      const title = res.filterFree
+        ? `<b>🆓 Бесплатные модели ${escapeHtml(res.providerName)} (нажмите на ID, чтобы скопировать):</b>`
+        : `<b>🧠 Доступные модели ${escapeHtml(res.providerName)} (топ ${res.models.length}, нажмите на ID):</b>`;
       const lines = [
-        "<b>🆓 Бесплатные модели OpenRouter (нажмите на ID, чтобы скопировать):</b>",
+        title,
         "",
         ...res.models.map((m) => {
           const ctx = m.contextLength ? ` (${Math.round(m.contextLength / 1000)}k ctx)` : "";
@@ -459,18 +616,29 @@ export async function handleOwnerMessage(
     case "/apikey": {
       const settings = await getBotSettings(env.DB, env);
       if (!args) {
-        const status = settings.hasCustomApiKey
-          ? `Установлен через Telegram: <code>${escapeHtml(settings.apiKeyHint ?? "••••")}</code>`
-          : "Используется ключ из секретов GitHub Actions / Worker (если задан).";
+        const [orKey, amKey, cuKey] = await Promise.all([
+          resolveProviderApiKey(env.DB, env, "openrouter"),
+          resolveProviderApiKey(env.DB, env, "anymodel"),
+          resolveProviderApiKey(env.DB, env, "custom"),
+        ]);
+        const fmt = (k: { source: string; hint: string | null }) =>
+          k.source === "none" ? "не задан" : `<code>${escapeHtml(k.hint ?? "••••")}</code> (${k.source})`;
         await sendTelegramMessage(
           env,
           chatId,
           [
-            "<b>🔑 Управление API-ключом OpenRouter</b>",
-            status,
+            "<b>🔑 Управление API-ключами</b>",
+            `• Активный поставщик кодинга: <code>${escapeHtml(settings.codingProvider)}</code>`,
+            `• <code>openrouter</code>: ${fmt(orKey)}`,
+            `• <code>anymodel</code>: ${fmt(amKey)}`,
+            `• <code>custom</code>: ${fmt(cuKey)}`,
             "",
-            "• <code>/setkey sk-or-v1-...</code> — зашифровать и сохранить ключ (исходное сообщение в чате будет автоматически удалено)",
-            "• <code>/setkey reset</code> — удалить сохранённый в D1 ключ",
+            "<b>Команды:</b>",
+            `• <code>/setkey &lt;ключ&gt;</code> — сохранить ключ для активного поставщика (<code>${escapeHtml(settings.codingProvider)}</code>)`,
+            "• <code>/setkey anymodel &lt;ключ&gt;</code> — сохранить ключ для AnyModel",
+            "• <code>/setkey openrouter &lt;ключ&gt;</code> — сохранить ключ для OpenRouter",
+            "• <code>/setkey reset</code> или <code>/setkey anymodel reset</code> — удалить ключ из D1",
+            "<i>Исходное сообщение с ключом автоматически удаляется из чата.</i>",
           ].join("\n"),
           { fetcher }
         );
@@ -480,18 +648,27 @@ export async function handleOwnerMessage(
       // Always try to delete the message containing the plaintext API key from chat history
       await deleteTelegramMessage(env, chatId, message.message_id, fetcher);
 
-      if (args.toLowerCase() === "reset" || args.toLowerCase() === "clear") {
-        await clearEncryptedApiKey(env.DB);
+      const parts = args.trim().split(/\s+/).filter(Boolean);
+      let targetProvider: ProviderId = settings.codingProvider;
+      let keyValue = parts[0] ?? "";
+      const explicitProv = parts.length >= 2 ? normalizeProviderId(parts[0]!) : null;
+      if (explicitProv) {
+        targetProvider = explicitProv;
+        keyValue = parts.slice(1).join(" ");
+      }
+
+      if (keyValue.toLowerCase() === "reset" || keyValue.toLowerCase() === "clear") {
+        await clearProviderApiKey(env.DB, targetProvider);
         await sendTelegramMessage(
           env,
           chatId,
-          "♻️ Пользовательский API-ключ удалён из D1. Используется секрет окружения по умолчанию.",
+          `♻️ Пользовательский API-ключ для <code>${escapeHtml(targetProvider)}</code> удалён из D1.`,
           { fetcher }
         );
         return;
       }
 
-      const candidate = args.trim();
+      const candidate = keyValue.trim();
       if (candidate.length < 16 || /\s/.test(candidate)) {
         await sendTelegramMessage(
           env,
@@ -502,11 +679,11 @@ export async function handleOwnerMessage(
         return;
       }
 
-      const hint = await saveEncryptedApiKey(env.DB, env, candidate);
+      const hint = await saveProviderApiKey(env.DB, env, targetProvider, candidate);
       await sendTelegramMessage(
         env,
         chatId,
-        `🔐 API-ключ OpenRouter зашифрован (AES-256-GCM) и сохранён: <code>${escapeHtml(hint)}</code>.\nОн будет использоваться для <code>/chat</code> и новых запусков coding agent.`,
+        `🔐 API-ключ для <code>${escapeHtml(targetProvider)}</code> зашифрован (AES-256-GCM) и сохранён: <code>${escapeHtml(hint)}</code>.\nОн будет использоваться для <code>/chat</code> и новых запусков coding agent при выбранном <code>${escapeHtml(targetProvider)}</code>.`,
         { fetcher }
       );
       return;

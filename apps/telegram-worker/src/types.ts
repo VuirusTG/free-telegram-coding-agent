@@ -45,9 +45,11 @@ export interface Env {
   GITHUB_ACTIONS_DISPATCH_TOKEN: string;
   AGENT_CALLBACK_SECRET: string;
   OPENROUTER_API_KEY?: string;
+  ANYMODEL_API_KEY?: string;
   MODEL_ID?: string;
   CHAT_MODEL_ID?: string;
   OPENROUTER_DAILY_LIMIT?: string;
+  PROVIDER_DAILY_LIMIT?: string;
   MAX_DAILY_WORKFLOW_RUNS?: string;
   MAX_QUEUE_SIZE?: string;
   MAX_FIX_ITERATIONS?: string;
@@ -163,6 +165,9 @@ export interface AllowedRepo {
 }
 
 export interface BotSettings {
+  codingProvider: "openrouter" | "anymodel" | "custom";
+  chatProvider: "openrouter" | "anymodel" | "custom";
+  customBaseUrl: string | null;
   codingModelId: string;
   chatModelId: string;
   inputMode: InputMode;

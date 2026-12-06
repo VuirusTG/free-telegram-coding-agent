@@ -98,6 +98,7 @@ export function maskSecrets(
     env?.GITHUB_ACTIONS_DISPATCH_TOKEN,
     env?.AGENT_CALLBACK_SECRET,
     env?.OPENROUTER_API_KEY,
+    env?.ANYMODEL_API_KEY,
     ...extraSecrets,
   ].filter((v): v is string => typeof v === "string" && v.trim().length >= 6);
 
@@ -112,6 +113,7 @@ export function maskSecrets(
     /ghs_[A-Za-z0-9]{20,}/g,
     /sk-or-v1-[A-Za-z0-9]{20,}/g,
     /sk-[A-Za-z0-9_-]{20,}/g,
+    /am_[A-Za-z0-9_-]{16,}/g,
     /\b\d{6,12}:[A-Za-z0-9_-]{30,}\b/g,
     /Bearer\s+[A-Za-z0-9._-]{16,}/gi,
     /-----BEGIN [A-Z ]+PRIVATE KEY-----[\s\S]*?-----END [A-Z ]+PRIVATE KEY-----/g,

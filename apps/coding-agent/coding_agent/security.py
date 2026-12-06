@@ -16,6 +16,7 @@ SECRET_REGEXES: tuple[re.Pattern[str], ...] = (
     re.compile(r"ghs_[A-Za-z0-9]{20,}"),
     re.compile(r"sk-or-v1-[A-Za-z0-9]{20,}"),
     re.compile(r"sk-[A-Za-z0-9_-]{20,}"),
+    re.compile(r"am_[A-Za-z0-9_-]{16,}"),
     re.compile(r"\b\d{6,12}:[A-Za-z0-9_-]{30,}\b"),
     re.compile(r"Bearer\s+[A-Za-z0-9._-]{16,}", re.IGNORECASE),
     re.compile(r"-----BEGIN [A-Z ]+PRIVATE KEY-----[\s\S]*?-----END [A-Z ]+PRIVATE KEY-----"),
@@ -64,6 +65,7 @@ class SecretMasker:
     def from_environ(cls, extra_secrets: Iterable[str] = ()) -> "SecretMasker":
         env_keys = (
             "OPENROUTER_API_KEY",
+            "ANYMODEL_API_KEY",
             "GITHUB_PR_TOKEN",
             "GITHUB_ACTIONS_DISPATCH_TOKEN",
             "GITHUB_READ_TOKEN",

@@ -1,4 +1,11 @@
-import { decryptSecret, encryptSecret, formatApiKeyHint, maskSecrets } from "./security";
+import {
+  clearProviderApiKey,
+  normalizeProviderId,
+  resolveProviderApiKey,
+  resolveProviderConfig,
+  saveProviderApiKey,
+} from "./providers";
+import { maskSecrets } from "./security";
 import type { BotSettings, DailyUsage, Env, InputMode, TaskEvent, TaskRecord, TaskState } from "./types";
 
 export function utcToday(): string {
@@ -503,18 +510,37 @@ export async function getAllBotSettingsMap(db: D1Database): Promise<Record<strin
 
 export async function getBotSettings(db: D1Database, env: Env): Promise<BotSettings> {
   const map = await getAllBotSettingsMap(db);
-  const defaultCoding = env.MODEL_ID?.trim() || "openrouter/free";
-  const defaultChat = env.CHAT_MODEL_ID?.trim() || defaultCoding;
+  const codingProvider = normalizeProviderId(map.coding_provider ?? "") ?? "openrouter";
+  const chatProvider = normalizeProviderId(map.chat_provider ?? "") ?? "openrouter";
+  const customBaseUrl = map.custom_base_url?.trim() || null;
+
+  const codingCfg = resolveProviderConfig(codingProvider, customBaseUrl, env);
+  const chatCfg = resolveProviderConfig(chatProvider, customBaseUrl, env);
+
+  const defaultCoding = codingCfg.defaultModel;
+  const defaultChat = env.CHAT_MODEL_ID?.trim() || (chatProvider === codingProvider ? defaultCoding : chatCfg.defaultModel);
   const rawMode = map.input_mode;
   const inputMode: InputMode = rawMode === "chat" ? "chat" : "code";
 
+  const activeKeyHint =
+    map[`api_key_hint_${codingProvider}`] ??
+    (codingProvider === "openrouter" ? map.openrouter_api_key_hint : undefined) ??
+    null;
+  const hasCustomApiKey = Boolean(
+    map[`api_key_enc_${codingProvider}`] ??
+      (codingProvider === "openrouter" ? map.openrouter_api_key_enc : undefined)
+  );
+
   return {
+    codingProvider,
+    chatProvider,
+    customBaseUrl,
     codingModelId: map.coding_model_id?.trim() || defaultCoding,
     chatModelId: map.chat_model_id?.trim() || defaultChat,
     inputMode,
     selectedRepoAlias: map.selected_repo_alias?.trim() || null,
-    apiKeyHint: map.openrouter_api_key_hint ?? null,
-    hasCustomApiKey: Boolean(map.openrouter_api_key_enc),
+    apiKeyHint: activeKeyHint,
+    hasCustomApiKey,
   };
 }
 
@@ -523,35 +549,17 @@ export async function saveEncryptedApiKey(
   env: Env,
   plainApiKey: string
 ): Promise<string> {
-  const encrypted = await encryptSecret(plainApiKey.trim(), env.AGENT_CALLBACK_SECRET);
-  const hint = formatApiKeyHint(plainApiKey.trim());
-  await setBotSetting(db, "openrouter_api_key_enc", encrypted);
-  await setBotSetting(db, "openrouter_api_key_hint", hint);
-  return hint;
+  return saveProviderApiKey(db, env, "openrouter", plainApiKey);
 }
 
 export async function clearEncryptedApiKey(db: D1Database): Promise<void> {
-  await deleteBotSetting(db, "openrouter_api_key_enc");
-  await deleteBotSetting(db, "openrouter_api_key_hint");
+  await clearProviderApiKey(db, "openrouter");
 }
 
 export async function resolveOpenRouterApiKey(
   db: D1Database,
   env: Env
 ): Promise<{ apiKey: string | null; source: "telegram" | "env" | "none" }> {
-  const map = await getAllBotSettingsMap(db);
-  if (map.openrouter_api_key_enc && env.AGENT_CALLBACK_SECRET?.trim()) {
-    try {
-      const decrypted = await decryptSecret(map.openrouter_api_key_enc, env.AGENT_CALLBACK_SECRET);
-      if (decrypted.trim()) {
-        return { apiKey: decrypted.trim(), source: "telegram" };
-      }
-    } catch {
-      // Fallback to env secret if decryption fails
-    }
-  }
-  if (env.OPENROUTER_API_KEY?.trim()) {
-    return { apiKey: env.OPENROUTER_API_KEY.trim(), source: "env" };
-  }
-  return { apiKey: null, source: "none" };
+  const res = await resolveProviderApiKey(db, env, "openrouter");
+  return { apiKey: res.apiKey, source: res.source };
 }

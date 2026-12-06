@@ -143,3 +143,27 @@ def test_local_task_call_budget_enforced() -> None:
     client.chat_completion(messages=[{"role": "user", "content": "2"}])
     with pytest.raises(QuotaExhaustedError):
         client.chat_completion(messages=[{"role": "user", "content": "3"}])
+
+
+def test_custom_provider_base_url_anymodel() -> None:
+    seen: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["has_referer"] = "http-referer" in {k.lower() for k in request.headers.keys()}
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"role": "assistant", "content": "OK from AnyModel"}}]},
+        )
+
+    client = OpenRouterClient(
+        api_key="am_test_key_1234567890",
+        model_id="anthropic/claude-sonnet-4",
+        base_url="https://anymodel.org/v1",
+        masker=SecretMasker(["am_test_key_1234567890"]),
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    res = client.chat_completion(messages=[{"role": "user", "content": "hi"}])
+    assert res.content == "OK from AnyModel"
+    assert seen["url"] == "https://anymodel.org/v1/chat/completions"
+    assert seen["has_referer"] is False

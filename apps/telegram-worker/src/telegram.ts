@@ -173,9 +173,10 @@ export function formatHelpMessage(env: Env): string {
     "• /task &lt;описание&gt; — поставить новую задачу кодинга",
     "• /chat &lt;вопрос&gt; — задать вопрос модели общения (без запуска GitHub Actions)",
     "• /mode [code|chat] — переключить режим обычных текстовых сообщений",
+    "• /provider — выбрать поставщика ИИ (<code>openrouter</code>, <code>anymodel</code>, <code>custom</code>)",
     "• /model — посмотреть/выбрать модель для кодинга и общения",
-    "• /models — список актуальных бесплатных моделей OpenRouter",
-    "• /setkey &lt;ключ&gt; — установить или сбросить (<code>/setkey reset</code>) API-ключ OpenRouter",
+    "• /models — список доступных моделей активного поставщика",
+    "• /setkey [провайдер] &lt;ключ&gt; — установить или сбросить API-ключ",
     "• /status — статус текущей и последних задач",
     "• /logs [task_id] — последние события и ошибки",
     "• /cancel — безопасно остановить активную или ожидающую задачу",
@@ -237,7 +238,14 @@ export function formatLogsMessage(task: TaskRecord, events: TaskEvent[]): string
 export function formatUsageMessage(
   usage: DailyUsage | null,
   totals: { totalTasks: number; totalLlm: number; totalRuns: number; totalRetries: number; totalDurationSec: number },
-  limits: { openrouterDaily: number; maxDailyRuns: number; codingModelId: string; chatModelId: string }
+  limits: {
+    openrouterDaily: number;
+    maxDailyRuns: number;
+    codingModelId: string;
+    chatModelId: string;
+    codingProvider?: string;
+    chatProvider?: string;
+  }
 ): string {
   const todayRuns = usage?.workflow_runs ?? 0;
   const todayLlm = usage?.llm_requests ?? 0;
@@ -245,9 +253,9 @@ export function formatUsageMessage(
   const todayDuration = usage?.total_duration_sec ?? 0;
 
   return [
-    "<b>📊 Статистика использования (бесплатный контур)</b>",
-    `Модель кодинга: <code>${escapeHtml(limits.codingModelId)}</code>`,
-    `Модель общения: <code>${escapeHtml(limits.chatModelId)}</code>`,
+    "<b>📊 Статистика использования</b>",
+    `Кодинг: <code>${escapeHtml(limits.codingProvider || "openrouter")}</code> / <code>${escapeHtml(limits.codingModelId)}</code>`,
+    `Общение: <code>${escapeHtml(limits.chatProvider || "openrouter")}</code> / <code>${escapeHtml(limits.chatModelId)}</code>`,
     "",
     "<b>Сегодня (UTC):</b>",
     `• Запросов к модели: <b>${todayLlm}</b> / ${limits.openrouterDaily}`,

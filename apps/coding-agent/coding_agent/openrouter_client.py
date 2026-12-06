@@ -117,9 +117,10 @@ class OpenRouterClient:
         headers = {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
-            "HTTP-Referer": "https://github.com/free-telegram-coding-agent",
-            "X-Title": "Free Telegram Coding Agent",
         }
+        if "openrouter.ai" in self.base_url:
+            headers["HTTP-Referer"] = "https://github.com/free-telegram-coding-agent"
+            headers["X-Title"] = "Free Telegram Coding Agent"
 
         last_err = ""
         for attempt in range(self.max_http_retries + 1):

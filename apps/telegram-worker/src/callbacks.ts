@@ -3,10 +3,10 @@ import {
   getBotSettings,
   getTaskById,
   registerWorkflowRun,
-  resolveOpenRouterApiKey,
   updateTaskProgress,
 } from "./db";
 import { dispatchNextQueuedIfIdle } from "./github";
+import { resolveProviderApiKey, resolveProviderConfig } from "./providers";
 import { maskSecrets, verifyAgentCallbackSignature } from "./security";
 import { escapeHtml, sendTelegramMessage, translateState } from "./telegram";
 import {
@@ -91,15 +91,23 @@ export async function handleAgentCallback(
       return jsonResponse({ ok: false, error: "Task not found" }, 404);
     }
     const settings = await getBotSettings(env.DB, env);
-    const keyInfo = await resolveOpenRouterApiKey(env.DB, env);
+    const codingProvCfg = resolveProviderConfig(settings.codingProvider, settings.customBaseUrl, env);
+    const keyInfo = await resolveProviderApiKey(env.DB, env, settings.codingProvider);
+    const exposedKey =
+      keyInfo.source === "telegram" || (settings.codingProvider !== "openrouter" && keyInfo.apiKey)
+        ? keyInfo.apiKey
+        : null;
     return jsonResponse({
       ok: true,
       repo_owner: task.repo_owner,
       repo_name: task.repo_name,
       base_branch: task.base_branch,
+      coding_provider: codingProvCfg.id,
+      coding_base_url: codingProvCfg.baseUrl,
       coding_model_id: settings.codingModelId,
       chat_model_id: settings.chatModelId,
-      openrouter_api_key: keyInfo.source === "telegram" ? keyInfo.apiKey : null,
+      api_key: exposedKey,
+      openrouter_api_key: exposedKey,
     });
   }
 

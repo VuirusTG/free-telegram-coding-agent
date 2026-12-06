@@ -63,13 +63,17 @@ def cmd_run(args: argparse.Namespace) -> int:
             f"Несоответствие целевого репозитория: workflow={config.github_owner}/{config.github_repo}, D1={rt_owner}/{rt_repo}"
         )
     dynamic_model = str(runtime_cfg.get("coding_model_id") or "").strip()
-    dynamic_key = str(runtime_cfg.get("openrouter_api_key") or "").strip()
+    dynamic_base_url = str(runtime_cfg.get("coding_base_url") or "").strip()
+    dynamic_key = str(
+        runtime_cfg.get("api_key") or runtime_cfg.get("openrouter_api_key") or ""
+    ).strip()
     if dynamic_key:
         masker.add_secret(dynamic_key)
-    if dynamic_model or dynamic_key:
+    if dynamic_model or dynamic_key or dynamic_base_url:
         config = replace(
             config,
             model_id=dynamic_model or config.model_id,
+            openrouter_base_url=dynamic_base_url or config.openrouter_base_url,
             openrouter_api_key=dynamic_key or config.openrouter_api_key,
         )
 

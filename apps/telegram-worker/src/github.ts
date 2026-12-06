@@ -9,6 +9,7 @@ import {
   utcToday,
 } from "./db";
 import { getIntLimit, maskSecrets } from "./security";
+import { getProviderDailyLimit } from "./openrouter";
 import type { Env, FetchLike, TaskRecord } from "./types";
 
 export interface DispatchOutcome {
@@ -141,9 +142,12 @@ export async function tryDispatchTask(
   fetcher: FetchLike = fetch
 ): Promise<DispatchOutcome> {
   const today = utcToday();
-  const usage = await getDailyUsage(env.DB, today);
+  const [usage, settings] = await Promise.all([
+    getDailyUsage(env.DB, today),
+    getBotSettings(env.DB, env),
+  ]);
   const maxRuns = getIntLimit(env.MAX_DAILY_WORKFLOW_RUNS, 10);
-  const maxLlm = getIntLimit(env.OPENROUTER_DAILY_LIMIT, 45);
+  const maxLlm = getProviderDailyLimit(env, settings.codingProvider);
 
   if ((usage?.workflow_runs ?? 0) >= maxRuns) {
     const msg = `Достигнут суточный лимит запусков GitHub Actions (${usage?.workflow_runs ?? 0}/${maxRuns}).`;
@@ -152,7 +156,7 @@ export async function tryDispatchTask(
   }
 
   if ((usage?.llm_requests ?? 0) >= maxLlm) {
-    const msg = `Достигнут суточный лимит запросов к бесплатной модели OpenRouter (${usage?.llm_requests ?? 0}/${maxLlm}).`;
+    const msg = `Достигнут суточный лимит запросов к ИИ (${usage?.llm_requests ?? 0}/${maxLlm}).`;
     await markDispatchFailed(env.DB, task.task_id, "WAITING_FOR_QUOTA", msg, env);
     return { ok: false, status: "QUOTA_EXCEEDED", message: msg };
   }
