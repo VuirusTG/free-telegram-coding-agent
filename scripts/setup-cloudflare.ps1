@@ -95,21 +95,13 @@ try {
     }
 
     Write-Host "`n=== 5. Деплой Cloudflare Worker ===" -ForegroundColor Cyan
-    $deployOut = & npm run deploy 2>&1 | Out-String
-    Write-Host $deployOut
-    if ($LASTEXITCODE -ne 0) { throw "Ошибка деплоя Worker." }
-
-    if ($deployOut -match 'https://[A-Za-z0-9._-]+\.workers\.dev') {
-        $workerUrl = $Matches[0]
-        Write-Host "`nWorker URL: $workerUrl" -ForegroundColor Green
-        Write-Host "Проверка /health:" -ForegroundColor Cyan
-        try {
-            $health = Invoke-RestMethod -Uri "$workerUrl/health" -Method Get
-            $health | ConvertTo-Json -Depth 4
-        } catch {
-            Write-Host "Предупреждение: /health пока не ответил: $_" -ForegroundColor Yellow
-        }
-    }
+    Write-Host "Если у аккаунта ещё нет поддомена *.workers.dev, Wrangler предложит зарегистрировать его." -ForegroundColor Yellow
+    $prevPref = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    & npx wrangler deploy
+    $deployExit = $LASTEXITCODE
+    $ErrorActionPreference = $prevPref
+    if ($deployExit -ne 0) { throw "Ошибка деплоя Worker (код $deployExit)." }
 } finally {
     Pop-Location
 }
