@@ -4,9 +4,36 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+
+REPO_DOC_FALLBACKS: dict[str, str] = {
+    "club_romance_bot": "rc",
+    "airdrop-bot": "airdrop",
+}
+
+
+def load_project_doc(repo_alias: str = "", repo_name: str = "", max_chars: int = 8000) -> str:
+    """Load pre-analyzed Markdown documentation from docs/projects/<alias>.md if available."""
+    docs_dir = Path(__file__).resolve().parents[3] / "docs" / "projects"
+    if not docs_dir.is_dir():
+        return ""
+    candidates: list[str] = []
+    for raw in (repo_alias, repo_name, REPO_DOC_FALLBACKS.get(repo_name.lower(), "")):
+        clean = raw.strip()
+        if clean and re.fullmatch(r"[A-Za-z0-9_.-]+", clean) and clean not in candidates:
+            candidates.append(clean)
+    for name in candidates:
+        path = docs_dir / f"{name}.md"
+        if path.is_file():
+            text = path.read_text(encoding="utf-8", errors="replace").strip()
+            if len(text) > max_chars:
+                return text[:max_chars] + "\n... [паспорт проекта сокращён]"
+            return text
+    return ""
 
 
 def load_policy(policy_path: Path | None = None) -> dict[str, Any]:
@@ -72,6 +99,10 @@ class AgentConfig:
     command_timeout_sec: int = 120
     max_context_chars: int = 32000
     max_tool_output_chars: int = 8000
+    repo_alias: str = ""
+    project_doc_text: str = ""
+    recent_chat_history: list[dict[str, str]] = field(default_factory=list)
+    recent_tasks_history: list[dict[str, Any]] = field(default_factory=list)
     policy: dict[str, Any] = field(default_factory=load_policy)
 
     @classmethod
@@ -120,5 +151,6 @@ class AgentConfig:
             command_timeout_sec=int(limits.get("command_timeout_sec", 120)),
             max_context_chars=int(limits.get("max_context_chars", 32000)),
             max_tool_output_chars=int(limits.get("max_tool_output_chars", 8000)),
+            project_doc_text=load_project_doc(repo_name=repo),
             policy=policy,
         )

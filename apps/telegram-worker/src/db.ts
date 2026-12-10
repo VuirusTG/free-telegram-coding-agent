@@ -127,6 +127,26 @@ export async function getRecentTasks(db: D1Database, limit = 5): Promise<TaskRec
   return res.results ?? [];
 }
 
+export async function getRecentTasksForRepo(
+  db: D1Database,
+  repoOwner: string,
+  repoName: string,
+  excludeTaskId?: string,
+  limit = 5
+): Promise<TaskRecord[]> {
+  const res = await db
+    .prepare(
+      `SELECT * FROM tasks
+       WHERE lower(repo_owner) = lower(?) AND lower(repo_name) = lower(?)
+         AND (? = '' OR task_id != ?)
+       ORDER BY created_at DESC, rowid DESC
+       LIMIT ?`
+    )
+    .bind(repoOwner, repoName, excludeTaskId ?? "", excludeTaskId ?? "", limit)
+    .all<TaskRecord>();
+  return res.results ?? [];
+}
+
 export async function getTaskEvents(
   db: D1Database,
   taskId: string,

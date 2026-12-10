@@ -1,0 +1,4 @@
+export const PROJECT_CHAT_SUMMARIES: Record<string, string> = {
+  rc: "Стек: Python, aiogram 3, async SQLAlchemy (SQLite/PostgreSQL), aiohttp, lxml. Структура: bot/handlers (start, stories, characters, updates, diamonds, admin), bot/database/models.py и repositories/, bot/services (diamond_planner, search_service, notification_service, content_engine), scripts/ (import_gamesisart_guides.py, seed_data.py, preflight_check.py), tests/ (pytest).",
+  airdrop: "Стек: Python, aiogram 3, FastAPI (web/app.py), SQLAlchemy (SQLite/PostgreSQL), APScheduler, httpx, feedparser, Pillow. Структура: bot/handlers (admin_review, series_review), db/, ingestion/ (sources, scheduler), services/ (pipeline, groq/gemini/openrouter клиенты, social_card, series_engine, editor_service), publishing/ (dispatcher, x, instagram, series_publisher), tests/ (pytest).",
+};

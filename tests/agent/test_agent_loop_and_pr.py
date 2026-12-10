@@ -12,7 +12,7 @@ import pytest
 
 from coding_agent.agent_loop import CodingAgentRunner
 from coding_agent.callback_client import CallbackClient
-from coding_agent.config import AgentConfig
+from coding_agent.config import AgentConfig, load_project_doc
 from coding_agent.github_publisher import GitHubPRPublisher, PublishError
 from coding_agent.openrouter_client import OpenRouterClient
 from coding_agent.security import SecretMasker
@@ -389,3 +389,38 @@ def test_callback_fetch_runtime_config_and_dynamic_secret_masking() -> None:
     assert "sk-or-v1-dynamicsecret1234567890" not in masker.mask(
         f"key={cfg['openrouter_api_key']}"
     )
+
+
+def test_load_project_docs_and_initial_context_memory(tmp_path: Path) -> None:
+    rc_doc = load_project_doc(repo_alias="rc", repo_name="club_romance_bot")
+    airdrop_doc = load_project_doc(repo_alias="airdrop", repo_name="airdrop-bot")
+    assert "club_romance_bot" in rc_doc
+    assert "airdrop-bot" in airdrop_doc
+
+    repo = _init_repo(tmp_path)
+    cfg = AgentConfig(
+        task_id="tsk-mem-1",
+        prompt="Добавь проверку новостей",
+        github_owner="VuirusTG",
+        github_repo="club_romance_bot",
+        github_base_branch="main",
+        repo_dir=repo,
+        output_dir=tmp_path / "out",
+        repo_alias="rc",
+        project_doc_text=rc_doc,
+        recent_chat_history=[{"role": "user", "content": "Надо парсить новости с GamesIsArt"}],
+        recent_tasks_history=[
+            {"task_id": "tsk-prev", "status": "PR_CREATED", "prompt": "Обновитель гайдов", "summary": "Готово"}
+        ],
+    )
+    masker = SecretMasker()
+    runner = CodingAgentRunner(
+        config=cfg,
+        llm=OpenRouterClient(api_key="sk-or-v1-test1234567890123456", model_id="openrouter/free"),
+        callback=CallbackClient("", "", masker),
+        masker=masker,
+    )
+    ctx = runner._collect_initial_context()
+    assert "Паспорт проекта" in ctx
+    assert "tsk-prev" in ctx
+    assert "GamesIsArt" in ctx

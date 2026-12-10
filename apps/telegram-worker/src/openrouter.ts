@@ -3,10 +3,12 @@ import {
   getBotSettings,
   getDailyUsage,
   getRecentChatMessages,
+  getRecentTasksForRepo,
   incrementDailyLlmRequests,
   utcToday,
   type ChatMemoryMessage,
 } from "./db";
+import { PROJECT_CHAT_SUMMARIES } from "./project-guides";
 import { resolveProviderApiKey, resolveProviderConfig, type ProviderId } from "./providers";
 import { getActiveRepo } from "./repos";
 import { getIntLimit, maskSecrets } from "./security";
@@ -79,15 +81,34 @@ export async function sendOpenRouterChat(
   const extraSecrets = [keyInfo.apiKey];
   const endpoint = `${providerCfg.baseUrl.replace(/\/+$/, "")}/chat/completions`;
   const chatKey = chatId !== undefined ? String(chatId) : "default";
-  const rawHistory = await getRecentChatMessages(env.DB, chatKey, 12);
+  const [rawHistory, recentRepoTasks] = await Promise.all([
+    getRecentChatMessages(env.DB, chatKey, 12),
+    getRecentTasksForRepo(env.DB, activeRepoRes.active.owner, activeRepoRes.active.repo, "", 3),
+  ]);
   const history = buildBoundedHistory(rawHistory, 12000);
+
+  const projectBrief = PROJECT_CHAT_SUMMARIES[activeRepoRes.active.alias] ?? "";
+  const tasksBrief =
+    recentRepoTasks.length > 0
+      ? "Недавние задачи по этому проекту: " +
+        recentRepoTasks
+          .map(
+            (t) =>
+              `[${t.task_id}: ${t.status} — ${maskSecrets(t.prompt, env, extraSecrets).slice(0, 120)}${t.pr_url ? `, PR: ${t.pr_url}` : ""}]`
+          )
+          .join("; ")
+      : "";
 
   const systemPrompt = [
     "Ты полезный senior software engineer. Отвечай кратко, точно и по-русски.",
     "У тебя есть память текущего диалога в чате — опирайся на предыдущие сообщения пользователя и свои ответы.",
     "Никогда не выдумывай выполненные изменения в репозитории: код изменяется только через задачи /task (режим /mode code).",
     `Текущий активный проект в боте: ${activeRepoRes.active.name} (${activeRepoRes.active.owner}/${activeRepoRes.active.repo}, ветка ${activeRepoRes.active.baseBranch}).`,
-  ].join(" ");
+    projectBrief ? `Паспорт проекта: ${projectBrief}` : "",
+    tasksBrief,
+  ]
+    .filter(Boolean)
+    .join(" ");
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {

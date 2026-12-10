@@ -776,4 +776,73 @@ describe("Telegram Worker Security, Idempotency & State Flow", () => {
     const thirdMessages = JSON.parse(thirdReq!.body!).messages as Array<{ role: string; content: string }>;
     expect(thirdMessages.some((m) => m.content.includes("Помню про Клубу Романтики!"))).toBe(false);
   });
+
+  it("delivers recent chat messages, repo alias, and recent repo tasks to coding agent runtime-config", async () => {
+    const multiEnv = createTestEnv(db, {
+      ALLOWED_REPOS: JSON.stringify([
+        { alias: "rc", name: "Бот по Клубу Романтики", owner: "VuirusTG", repo: "club_romance_bot", base_branch: "main" },
+        { alias: "airdrop", name: "Бот по эирдропу", owner: "VuirusTG", repo: "airdrop-bot", base_branch: "main" },
+      ]),
+    });
+    const { fetcher } = createMockFetch({ openrouterReply: "Нужно обновить handler updates.py" });
+    await handleRequest(makeTelegramRequest(9401, 777000111, "/setkey openrouter sk-or-v1-testkey1234567890abcd"), multiEnv, fetcher);
+
+    // 1. Create and finish an earlier task for rc
+    await handleRequest(makeTelegramRequest(9402, 777000111, "Первая задача по гайдам КР"), multiEnv, fetcher);
+    const first = (await getRecentTasks(db, 1))[0]!;
+    const cBody = JSON.stringify({
+      task_id: first.task_id,
+      status: "PR_CREATED",
+      pr_url: "https://github.com/VuirusTG/club_romance_bot/pull/10",
+      summary: "Добавлен импорт гайдов",
+    });
+    const ts = String(Math.floor(Date.now() / 1000));
+    const sig = await signAgentPayload(multiEnv.AGENT_CALLBACK_SECRET, ts, cBody);
+    await handleRequest(
+      new Request("https://worker.example/internal/agent/complete", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Agent-Timestamp": ts,
+          "X-Agent-Signature": sig,
+        },
+        body: cBody,
+      }),
+      multiEnv,
+      fetcher
+    );
+
+    // 2. Chat with bot about the next step
+    await handleRequest(makeTelegramRequest(9403, 777000111, "/chat Обсуждаем проверку новостей"), multiEnv, fetcher);
+
+    // 3. Submit second related coding task
+    await handleRequest(makeTelegramRequest(9404, 777000111, "Добавь автопроверку новостей к гайдам"), multiEnv, fetcher);
+    const second = (await getRecentTasks(db, 1))[0]!;
+
+    const rcBody = JSON.stringify({ task_id: second.task_id });
+    const sig2 = await signAgentPayload(multiEnv.AGENT_CALLBACK_SECRET, ts, rcBody);
+    const rcResp = await handleRequest(
+      new Request("https://worker.example/internal/agent/runtime-config", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Agent-Timestamp": ts,
+          "X-Agent-Signature": sig2,
+        },
+        body: rcBody,
+      }),
+      multiEnv,
+      fetcher
+    );
+    const rcJson = (await rcResp.json()) as {
+      repo_alias: string;
+      recent_chat_messages: Array<{ role: string; content: string }>;
+      recent_tasks: Array<{ task_id: string; summary: string }>;
+    };
+    expect(rcJson.repo_alias).toBe("rc");
+    expect(rcJson.recent_chat_messages.some((m) => m.content.includes("Обсуждаем проверку новостей"))).toBe(true);
+    expect(rcJson.recent_tasks.length).toBe(1);
+    expect(rcJson.recent_tasks[0]?.task_id).toBe(first.task_id);
+    expect(rcJson.recent_tasks[0]?.summary).toContain("Добавлен импорт гайдов");
+  });
 });

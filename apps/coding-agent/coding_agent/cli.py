@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .agent_loop import CodingAgentRunner
 from .callback_client import CallbackClient
-from .config import AgentConfig, load_policy
+from .config import AgentConfig, load_policy, load_project_doc
 from .github_publisher import GitHubPRPublisher
 from .openrouter_client import OpenRouterClient
 from .security import SecretMasker, resolve_allowed_target_repo
@@ -64,17 +64,27 @@ def cmd_run(args: argparse.Namespace) -> int:
         )
     dynamic_model = str(runtime_cfg.get("coding_model_id") or "").strip()
     dynamic_base_url = str(runtime_cfg.get("coding_base_url") or "").strip()
+    dynamic_alias = str(runtime_cfg.get("repo_alias") or "").strip()
     dynamic_key = str(
         runtime_cfg.get("api_key") or runtime_cfg.get("openrouter_api_key") or ""
     ).strip()
+    raw_chat = runtime_cfg.get("recent_chat_messages")
+    recent_chat = raw_chat if isinstance(raw_chat, list) else []
+    raw_tasks = runtime_cfg.get("recent_tasks")
+    recent_tasks = raw_tasks if isinstance(raw_tasks, list) else []
+    project_doc = load_project_doc(repo_alias=dynamic_alias, repo_name=config.github_repo)
     if dynamic_key:
         masker.add_secret(dynamic_key)
-    if dynamic_model or dynamic_key or dynamic_base_url:
+    if dynamic_model or dynamic_key or dynamic_base_url or dynamic_alias or recent_chat or recent_tasks or project_doc:
         config = replace(
             config,
             model_id=dynamic_model or config.model_id,
             openrouter_base_url=dynamic_base_url or config.openrouter_base_url,
             openrouter_api_key=dynamic_key or config.openrouter_api_key,
+            repo_alias=dynamic_alias or config.repo_alias,
+            project_doc_text=project_doc or config.project_doc_text,
+            recent_chat_history=recent_chat,
+            recent_tasks_history=recent_tasks,
         )
 
     llm = OpenRouterClient(

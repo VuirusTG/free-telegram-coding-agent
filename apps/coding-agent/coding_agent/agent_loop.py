@@ -103,20 +103,69 @@ class CodingAgentRunner:
         )
 
     def _collect_initial_context(self) -> str:
-        files_preview = self.toolkit.list_files(".", max_depth=3)
+        sections: list[str] = []
+
+        if self.config.project_doc_text:
+            sections.append(
+                f"=== Паспорт проекта (готовое описание архитектуры) ===\n"
+                f"{self.masker.mask(self.config.project_doc_text)}"
+            )
+            files_preview = self.toolkit.list_files(".", max_depth=2)
+        else:
+            files_preview = self.toolkit.list_files(".", max_depth=3)
+
         status_preview = self.toolkit.git_status()
-        readme_snippet = ""
-        for name in ("README.md", "README.ru.md", "readme.md", "pyproject.toml", "package.json"):
-            candidate = self.config.repo_dir / name
-            if candidate.is_file():
-                readme_snippet += f"\n--- {name} ---\n{self.toolkit.read_file(name, 1, 120)}\n"
-        combined = (
-            f"Дерево файлов:\n{files_preview}\n\n"
-            f"Git status:\n{status_preview}\n\n"
-            f"Ключевые файлы проекта:\n{readme_snippet}"
-        )
-        if len(combined) > 12000:
-            combined = combined[:12000] + "\n... [начальный контекст сокращён]"
+        sections.append(f"Дерево файлов:\n{files_preview}\n\nGit status:\n{status_preview}")
+
+        if not self.config.project_doc_text:
+            readme_snippet = ""
+            for name in ("README.md", "README.ru.md", "readme.md", "pyproject.toml", "package.json"):
+                candidate = self.config.repo_dir / name
+                if candidate.is_file():
+                    readme_snippet += f"\n--- {name} ---\n{self.toolkit.read_file(name, 1, 120)}\n"
+            if readme_snippet:
+                sections.append(f"Ключевые файлы проекта:\n{readme_snippet}")
+
+        if self.config.recent_tasks_history:
+            task_lines: list[str] = []
+            for item in self.config.recent_tasks_history[:5]:
+                if not isinstance(item, dict):
+                    continue
+                tid = str(item.get("task_id", ""))
+                st = str(item.get("status", ""))
+                pr = str(item.get("pr_url") or "")
+                prompt = self.masker.mask(str(item.get("prompt", "")))[:220]
+                summary = self.masker.mask(str(item.get("summary") or item.get("error_message") or ""))[:220]
+                line = f"- [{tid}] ({st}) {prompt}"
+                if pr:
+                    line += f" | PR: {pr}"
+                if summary:
+                    line += f" | Итог: {summary}"
+                task_lines.append(line)
+            if task_lines:
+                sections.append(
+                    "=== Недавние задачи по этому репозиторию (контекст связанных задач) ===\n"
+                    + "\n".join(task_lines)
+                )
+
+        if self.config.recent_chat_history:
+            chat_lines: list[str] = []
+            for msg in self.config.recent_chat_history[-8:]:
+                if not isinstance(msg, dict):
+                    continue
+                role = "Пользователь" if msg.get("role") == "user" else "Бот"
+                text = self.masker.mask(str(msg.get("content", "")))[:500]
+                if text:
+                    chat_lines.append(f"{role}: {text}")
+            if chat_lines:
+                sections.append(
+                    "=== Недавнее обсуждение в чате Telegram ===\n"
+                    + "\n".join(chat_lines)
+                )
+
+        combined = "\n\n".join(sections)
+        if len(combined) > 16000:
+            combined = combined[:16000] + "\n... [начальный контекст сокращён]"
         return combined
 
     def _run_tool_phase(

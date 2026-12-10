@@ -1,12 +1,15 @@
 import {
   completeTask,
   getBotSettings,
+  getRecentChatMessages,
+  getRecentTasksForRepo,
   getTaskById,
   registerWorkflowRun,
   updateTaskProgress,
 } from "./db";
 import { dispatchNextQueuedIfIdle } from "./github";
 import { resolveProviderApiKey, resolveProviderConfig } from "./providers";
+import { getAllowedRepos } from "./repos";
 import { maskSecrets, verifyAgentCallbackSignature } from "./security";
 import { escapeHtml, sendTelegramMessage, translateState } from "./telegram";
 import {
@@ -97,17 +100,48 @@ export async function handleAgentCallback(
       keyInfo.source === "telegram" || (settings.codingProvider !== "openrouter" && keyInfo.apiKey)
         ? keyInfo.apiKey
         : null;
+
+    const allowedRepos = getAllowedRepos(env);
+    const matchedRepo = allowedRepos.find(
+      (r) =>
+        r.owner.toLowerCase() === task.repo_owner.toLowerCase() &&
+        r.repo.toLowerCase() === task.repo_name.toLowerCase()
+    );
+
+    const [recentChatRaw, recentTasksRaw] = await Promise.all([
+      getRecentChatMessages(env.DB, ownerChatId, 8),
+      getRecentTasksForRepo(env.DB, task.repo_owner, task.repo_name, task.task_id, 5),
+    ]);
+
+    const extraSecrets = exposedKey ? [exposedKey] : [];
+    const recentChat = recentChatRaw.map((m) => ({
+      role: m.role,
+      content: maskSecrets(m.content, env, extraSecrets).slice(0, 800),
+    }));
+    const recentTasks = recentTasksRaw.map((t) => ({
+      task_id: t.task_id,
+      status: t.status,
+      prompt: maskSecrets(t.prompt, env, extraSecrets).slice(0, 300),
+      branch_name: t.branch_name,
+      pr_url: t.pr_url,
+      summary: t.summary ? maskSecrets(t.summary, env, extraSecrets).slice(0, 400) : null,
+      error_message: t.error_message ? maskSecrets(t.error_message, env, extraSecrets).slice(0, 250) : null,
+    }));
+
     return jsonResponse({
       ok: true,
       repo_owner: task.repo_owner,
       repo_name: task.repo_name,
       base_branch: task.base_branch,
+      repo_alias: matchedRepo?.alias ?? null,
       coding_provider: codingProvCfg.id,
       coding_base_url: codingProvCfg.baseUrl,
       coding_model_id: settings.codingModelId,
       chat_model_id: settings.chatModelId,
       api_key: exposedKey,
       openrouter_api_key: exposedKey,
+      recent_chat_messages: recentChat,
+      recent_tasks: recentTasks,
     });
   }
 
