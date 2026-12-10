@@ -1,5 +1,6 @@
 import {
   cancelTaskInDb,
+  clearChatHistory,
   countQueuedTasks,
   createTask,
   deleteBotSetting,
@@ -72,7 +73,7 @@ async function handleChatTurn(
   prompt: string,
   fetcher: FetchLike
 ): Promise<void> {
-  const res = await sendOpenRouterChat(env, prompt, fetcher);
+  const res = await sendOpenRouterChat(env, prompt, fetcher, chatId);
   if (!res.ok) {
     await sendTelegramMessage(env, chatId, `⚠️ ${escapeHtml(res.error ?? "Ошибка ответа модели.")}`, {
       fetcher,
@@ -838,6 +839,19 @@ export async function handleOwnerMessage(
         return;
       }
       await handleChatTurn(env, chatId, args, fetcher);
+      return;
+    }
+
+    case "/clear":
+    case "/newchat":
+    case "/forget": {
+      const deleted = await clearChatHistory(env.DB, String(chatId));
+      await sendTelegramMessage(
+        env,
+        chatId,
+        `🧹 Память диалога очищена (удалено сообщений: ${deleted}). Начинаем новый контекст!`,
+        { fetcher }
+      );
       return;
     }
 

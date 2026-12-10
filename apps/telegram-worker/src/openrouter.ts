@@ -1,5 +1,14 @@
-import { getBotSettings, getDailyUsage, incrementDailyLlmRequests, utcToday } from "./db";
+import {
+  appendChatExchange,
+  getBotSettings,
+  getDailyUsage,
+  getRecentChatMessages,
+  incrementDailyLlmRequests,
+  utcToday,
+  type ChatMemoryMessage,
+} from "./db";
 import { resolveProviderApiKey, resolveProviderConfig, type ProviderId } from "./providers";
+import { getActiveRepo } from "./repos";
 import { getIntLimit, maskSecrets } from "./security";
 import type { Env, FetchLike } from "./types";
 
@@ -25,12 +34,26 @@ export function getProviderDailyLimit(env: Env, providerId: ProviderId): number 
   return getIntLimit(env.PROVIDER_DAILY_LIMIT, 300);
 }
 
+function buildBoundedHistory(history: ChatMemoryMessage[], maxChars = 12000): ChatMemoryMessage[] {
+  const trimmed = history.slice();
+  let total = trimmed.reduce((acc, m) => acc + m.content.length, 0);
+  while (trimmed.length > 2 && total > maxChars) {
+    const removed = trimmed.shift();
+    total -= removed?.content.length ?? 0;
+  }
+  return trimmed;
+}
+
 export async function sendOpenRouterChat(
   env: Env,
   prompt: string,
-  fetcher: FetchLike = fetch
+  fetcher: FetchLike = fetch,
+  chatId?: string | number
 ): Promise<OpenRouterChatResult> {
-  const settings = await getBotSettings(env.DB, env);
+  const [settings, activeRepoRes] = await Promise.all([
+    getBotSettings(env.DB, env),
+    getActiveRepo(env.DB, env),
+  ]);
   const providerCfg = resolveProviderConfig(settings.chatProvider, settings.customBaseUrl, env);
 
   const today = utcToday();
@@ -55,6 +78,16 @@ export async function sendOpenRouterChat(
   const modelId = settings.chatModelId;
   const extraSecrets = [keyInfo.apiKey];
   const endpoint = `${providerCfg.baseUrl.replace(/\/+$/, "")}/chat/completions`;
+  const chatKey = chatId !== undefined ? String(chatId) : "default";
+  const rawHistory = await getRecentChatMessages(env.DB, chatKey, 12);
+  const history = buildBoundedHistory(rawHistory, 12000);
+
+  const systemPrompt = [
+    "Ты полезный senior software engineer. Отвечай кратко, точно и по-русски.",
+    "У тебя есть память текущего диалога в чате — опирайся на предыдущие сообщения пользователя и свои ответы.",
+    "Никогда не выдумывай выполненные изменения в репозитории: код изменяется только через задачи /task (режим /mode code).",
+    `Текущий активный проект в боте: ${activeRepoRes.active.name} (${activeRepoRes.active.owner}/${activeRepoRes.active.repo}, ветка ${activeRepoRes.active.baseBranch}).`,
+  ].join(" ");
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
@@ -73,11 +106,8 @@ export async function sendOpenRouterChat(
         body: JSON.stringify({
           model: modelId,
           messages: [
-            {
-              role: "system",
-              content:
-                "Ты полезный senior software engineer. Отвечай кратко, точно и по-русски. Никогда не выдумывай выполненные действия.",
-            },
+            { role: "system", content: systemPrompt },
+            ...history.map((m) => ({ role: m.role, content: m.content })),
             { role: "user", content: prompt },
           ],
           temperature: 0.3,
@@ -99,12 +129,23 @@ export async function sendOpenRouterChat(
         if (!content) {
           return { ok: false, error: "Модель вернула пустой ответ." };
         }
-        await incrementDailyLlmRequests(env.DB, today, 1);
+        const safeReply = maskSecrets(content, env, extraSecrets);
+        await Promise.all([
+          incrementDailyLlmRequests(env.DB, today, 1),
+          appendChatExchange(
+            env.DB,
+            chatKey,
+            prompt,
+            safeReply,
+            { provider: providerCfg.id, modelId },
+            env
+          ),
+        ]);
         return {
           ok: true,
           modelId,
           providerName: providerCfg.displayName,
-          reply: maskSecrets(content, env, extraSecrets),
+          reply: safeReply,
         };
       }
 

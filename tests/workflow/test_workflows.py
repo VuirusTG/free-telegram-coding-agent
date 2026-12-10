@@ -38,6 +38,11 @@ def test_coding_agent_workflow_security_invariants() -> None:
     assert "validate-target" in job1_section
     assert "validate-target" in job2_section
 
+    # report_failure env must not use cancelled() (invalid inside GitHub Actions env:)
+    report_section = content.split("report_failure:")[1]
+    assert "RUN_STATUS: ${{ cancelled()" not in report_section
+    assert "needs.run_agent.result == 'cancelled'" in report_section
+
 
 def test_ci_workflow_runs_worker_and_agent_tests() -> None:
     ci_path = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "ci.yml"

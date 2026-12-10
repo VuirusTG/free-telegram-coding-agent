@@ -563,3 +563,76 @@ export async function resolveOpenRouterApiKey(
   const res = await resolveProviderApiKey(db, env, "openrouter");
   return { apiKey: res.apiKey, source: res.source };
 }
+
+export interface ChatMemoryMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export async function getRecentChatMessages(
+  db: D1Database,
+  chatId: string,
+  limit = 12
+): Promise<ChatMemoryMessage[]> {
+  try {
+    const res = await db
+      .prepare(
+        "SELECT role, content FROM chat_messages WHERE chat_id = ? ORDER BY id DESC LIMIT ?"
+      )
+      .bind(chatId, limit)
+      .all<ChatMemoryMessage>();
+    return (res.results ?? []).slice().reverse();
+  } catch {
+    return [];
+  }
+}
+
+export async function appendChatExchange(
+  db: D1Database,
+  chatId: string,
+  userContent: string,
+  assistantContent: string,
+  meta: { provider: string; modelId: string },
+  env?: Partial<Env>
+): Promise<void> {
+  try {
+    const ts = nowIso();
+    const safeUser = maskSecrets(userContent, env).slice(0, 3000);
+    const safeAssistant = maskSecrets(assistantContent, env).slice(0, 3500);
+    await db
+      .prepare(
+        "INSERT INTO chat_messages (chat_id, role, content, provider, model_id, created_at) VALUES (?, 'user', ?, ?, ?, ?)"
+      )
+      .bind(chatId, safeUser, meta.provider, meta.modelId, ts)
+      .run();
+    await db
+      .prepare(
+        "INSERT INTO chat_messages (chat_id, role, content, provider, model_id, created_at) VALUES (?, 'assistant', ?, ?, ?, ?)"
+      )
+      .bind(chatId, safeAssistant, meta.provider, meta.modelId, ts)
+      .run();
+    // Keep only the latest 50 messages per chat to minimize D1 storage
+    await db
+      .prepare(
+        `DELETE FROM chat_messages
+         WHERE chat_id = ?
+           AND id NOT IN (SELECT id FROM chat_messages WHERE chat_id = ? ORDER BY id DESC LIMIT 50)`
+      )
+      .bind(chatId, chatId)
+      .run();
+  } catch {
+    // Do not fail chat reply if migration hasn't been applied yet
+  }
+}
+
+export async function clearChatHistory(db: D1Database, chatId: string): Promise<number> {
+  try {
+    const res = await db
+      .prepare("DELETE FROM chat_messages WHERE chat_id = ?")
+      .bind(chatId)
+      .run();
+    return res.meta.changes ?? 0;
+  } catch {
+    return 0;
+  }
+}

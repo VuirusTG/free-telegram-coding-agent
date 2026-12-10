@@ -747,4 +747,33 @@ describe("Telegram Worker Security, Idempotency & State Flow", () => {
       .first<{ setting_value: string }>();
     expect(updatedCoding?.setting_value).toBe("qwen/qwen3-coder:free");
   });
+
+  it("preserves task_id (tsk-...) in maskSecrets while redacting real sk- keys, and keeps chat memory until /clear", async () => {
+    const taskId = "tsk-20261210150311-a1b2c3";
+    const realSk = "sk-proj-abcdef123456789012345678";
+    const masked = maskSecrets(`Задача ${taskId} и ключ=${realSk}`, env);
+    expect(masked).toContain(taskId);
+    expect(masked).not.toContain(realSk);
+
+    const { fetcher, calls } = createMockFetch({ openrouterReply: "Помню про Клуб Романтики!" });
+    await handleRequest(makeTelegramRequest(9301, 777000111, "/setkey openrouter sk-or-v1-testkey1234567890abcd"), env, fetcher);
+
+    // First chat turn
+    await handleRequest(makeTelegramRequest(9302, 777000111, "/chat Обсуждаем бота по Клубу Романтики"), env, fetcher);
+    // Second chat turn should receive prior user+assistant turns in messages
+    const beforeSecond = calls.length;
+    await handleRequest(makeTelegramRequest(9303, 777000111, "/chat Что мы только что обсуждали?"), env, fetcher);
+    const secondReq = calls.slice(beforeSecond).find((c) => c.url.includes("/chat/completions"));
+    const secondMessages = JSON.parse(secondReq!.body!).messages as Array<{ role: string; content: string }>;
+    expect(secondMessages.some((m) => m.role === "user" && m.content.includes("Клубу Романтики"))).toBe(true);
+    expect(secondMessages.some((m) => m.role === "assistant" && m.content.includes("Помню про Клуб Романтики!"))).toBe(true);
+
+    // /clear wipes chat history
+    await handleRequest(makeTelegramRequest(9304, 777000111, "/clear"), env, fetcher);
+    const beforeThird = calls.length;
+    await handleRequest(makeTelegramRequest(9305, 777000111, "/chat Новый вопрос"), env, fetcher);
+    const thirdReq = calls.slice(beforeThird).find((c) => c.url.includes("/chat/completions"));
+    const thirdMessages = JSON.parse(thirdReq!.body!).messages as Array<{ role: string; content: string }>;
+    expect(thirdMessages.some((m) => m.content.includes("Помню про Клубу Романтики!"))).toBe(false);
+  });
 });

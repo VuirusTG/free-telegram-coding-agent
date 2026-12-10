@@ -254,7 +254,7 @@ jobs:
         if: needs.run_agent.outputs.reported != 'true' && needs.publish_pr.outputs.reported != 'true'
         env:
           TASK_ID: ${{ inputs.task_id }}
-          RUN_STATUS: ${{ cancelled() && 'CANCELLED' || 'FAILED' }}
+          RUN_STATUS: ${{ (needs.run_agent.result == 'cancelled' || needs.publish_pr.result == 'cancelled') && 'CANCELLED' || 'FAILED' }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           WORKER_BASE_URL: ${{ vars.WORKER_BASE_URL }}
           AGENT_CALLBACK_SECRET: ${{ secrets.AGENT_CALLBACK_SECRET }}

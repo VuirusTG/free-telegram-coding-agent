@@ -112,7 +112,7 @@ export function maskSecrets(
     /gho_[A-Za-z0-9]{20,}/g,
     /ghs_[A-Za-z0-9]{20,}/g,
     /sk-or-v1-[A-Za-z0-9]{20,}/g,
-    /sk-[A-Za-z0-9_-]{20,}/g,
+    /(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{20,}/g,
     /am_[A-Za-z0-9_-]{16,}/g,
     /\b\d{6,12}:[A-Za-z0-9_-]{30,}\b/g,
     /Bearer\s+[A-Za-z0-9._-]{16,}/gi,
